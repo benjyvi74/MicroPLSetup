@@ -176,7 +176,7 @@ class MeasurementPanel(QWidget):
         
         for btn, label in [(self.marker_xy_btn, "XY"), (self.marker_x_btn, "X"), 
                           (self.marker_y_btn, "Y"), (self.marker_clear_btn, "Clear")]:
-            btn.setToolTip(f"Add {label} marker")
+            btn.setToolTip("Clear all markers" if label == "Clear" else f"Add {label} marker (right-click marker to remove)")
             btn.setFixedWidth(32 if label == "Clear" else 22)
             btn.setStyleSheet("font-size: 9px; padding: 1px;")
             marker_row.addWidget(btn)

@@ -403,6 +403,128 @@ class PowerSeriesSummaryDialog(QDialog):
         self.est_time_lbl.setText(f"Estimated Total Duration: {time_str}")
 
 
+class PolarizationSeriesSummaryDialog(QDialog):
+    """
+    Dialog to review and confirm a polarization angle series sequence before execution.
+    """
+    def __init__(self, angles: List[float], device_id: str = "hwp1",
+                 device_name: str = "Half-Wave Plate 1",
+                 stabilization_delay: float = 1.0, parent=None):
+        super().__init__(parent)
+        self.angles = angles
+        self.device_id = device_id
+        self.device_name = device_name
+        self.stabilization_delay = stabilization_delay
+        self.setWindowTitle("Review Polarization Series")
+        self.resize(500, 450)
+        self._init_ui()
+
+    def _init_ui(self):
+        layout = QVBoxLayout()
+        self.setLayout(layout)
+
+        layout.addWidget(QLabel(f"<b>Polarization Series Steps ({self.device_name})</b>"))
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(2)
+        self.table.setHorizontalHeaderLabels(["Step #", "Target Angle"])
+        h_header = self.table.horizontalHeader()
+        if h_header is not None:
+            h_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        v_header = self.table.verticalHeader()
+        if v_header is not None:
+            v_header.setVisible(False)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+
+        for i, angle in enumerate(self.angles):
+            self.table.insertRow(i)
+            self.table.setItem(i, 0, QTableWidgetItem(str(i + 1)))
+            self.table.setItem(i, 1, QTableWidgetItem(f"{angle:.2f} °"))
+
+        layout.addWidget(self.table)
+
+        info_layout = QVBoxLayout()
+        delay_lbl = QLabel(f"<b>Stabilization Delay: {self.stabilization_delay} s</b>")
+        delay_lbl.setStyleSheet("color: #d35400;")
+        info_layout.addWidget(delay_lbl)
+
+        self.est_time_lbl = QLabel()
+        self.est_time_lbl.setStyleSheet("color: #2980b9; font-weight: bold;")
+        info_layout.addWidget(self.est_time_lbl)
+
+        info_lbl = QLabel("Note: Data will be saved to the folder/prefix defined in the main window.")
+        info_lbl.setStyleSheet("color: gray; font-style: italic;")
+        info_lbl.setWordWrap(True)
+        info_layout.addWidget(info_lbl)
+        layout.addLayout(info_layout)
+
+        self._update_time_estimate()
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        btn_layout.addWidget(cancel_btn)
+
+        run_btn = QPushButton("Run Sequence")
+        run_btn.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold;")
+        run_btn.clicked.connect(self.accept)
+        btn_layout.addWidget(run_btn)
+        layout.addLayout(btn_layout)
+
+    def calculate_estimated_duration(self) -> float:
+        """Calculate estimated total duration of polarization sweep."""
+        exposure_s = 1.0
+        v_c = 25.0
+        a = 25.0
+        current_angle = 0.0
+
+        parent = self.parent()
+        if parent and hasattr(parent, 'hw') and parent.hw:
+            hw = parent.hw
+            cam = hw.get_spectroscopy_camera()
+            if cam:
+                try:
+                    exposure_s = cam.get_exposure()
+                except Exception:
+                    pass
+            cfg = hw.get_accessory_config(self.device_id) or {}
+            v_c = cfg.get('velocity', 25.0)
+            a = cfg.get('acceleration', 25.0)
+            rotator = hw.get_instrument(self.device_id)
+            if rotator:
+                try:
+                    current_angle = rotator.get_position()
+                except Exception:
+                    pass
+
+        def get_move_time(a1: float, a2: float) -> float:
+            d = abs(a2 - a1)
+            if d == 0:
+                return 0.0
+            d_crit = (v_c ** 2) / a
+            if d < d_crit:
+                return 2.0 * (d / a) ** 0.5
+            return (d / v_c) + (v_c / a)
+
+        total_s = 0.0
+        for target_angle in self.angles:
+            total_s += get_move_time(current_angle, target_angle)
+            total_s += self.stabilization_delay
+            total_s += max(3.0, exposure_s) + exposure_s + 0.5
+            current_angle = target_angle
+        return total_s
+
+    def _update_time_estimate(self):
+        total_seconds = self.calculate_estimated_duration()
+        mins = int(total_seconds // 60)
+        secs = int(total_seconds % 60)
+        time_str = f"{mins}m {secs}s" if mins > 0 else f"{secs}s"
+        self.est_time_lbl.setText(f"Estimated Total Duration: {time_str}")
+
+
 class MappingSummaryDialog(QDialog):
     """
     Dialog to review and confirm an XY Stage Mapping grid before execution.
@@ -664,6 +786,8 @@ class CustomSequenceSummaryDialog(QDialog):
 
         # Setup baseline states
         curr_pol_angle = 0.0
+        curr_hwp1_angle = 0.0
+        curr_hwp2_angle = 0.0
         curr_stage_x = 0.0
         curr_stage_y = 0.0
         
@@ -673,6 +797,16 @@ class CustomSequenceSummaryDialog(QDialog):
             if hw.polarizer:
                 try:
                     curr_pol_angle = hw.polarizer.get_position()
+                except Exception:
+                    pass
+            if hw.hwp1:
+                try:
+                    curr_hwp1_angle = hw.hwp1.get_position()
+                except Exception:
+                    pass
+            if hw.hwp2:
+                try:
+                    curr_hwp2_angle = hw.hwp2.get_position()
                 except Exception:
                     pass
             if hw.stage_x and hw.stage_x.is_connected():
@@ -715,6 +849,16 @@ class CustomSequenceSummaryDialog(QDialog):
                 target_a = params.get('angle', curr_pol_angle)
                 total_s += get_pol_move_time(curr_pol_angle, target_a) + 0.5
                 curr_pol_angle = target_a
+
+            elif action == "HWP1 Angle":
+                target_a = params.get('angle', curr_hwp1_angle)
+                total_s += get_pol_move_time(curr_hwp1_angle, target_a) + 0.5
+                curr_hwp1_angle = target_a
+
+            elif action == "HWP2 Angle":
+                target_a = params.get('angle', curr_hwp2_angle)
+                total_s += get_pol_move_time(curr_hwp2_angle, target_a) + 0.5
+                curr_hwp2_angle = target_a
                 
             elif action == "Polarizer Power (calibrated)":
                 p_w = params.get('power_w', 0.0)

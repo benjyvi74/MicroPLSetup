@@ -188,6 +188,10 @@ class LiveView(QWidget):
         action_power = self.run_menu.addAction("Power Series")
         assert action_power is not None
         action_power.triggered.connect(self._on_run_power_series_clicked)
+
+        action_pol = self.run_menu.addAction("Polarization Series")
+        assert action_pol is not None
+        action_pol.triggered.connect(self._on_run_polarization_series_clicked)
         
         action_mapping = self.run_menu.addAction("XY Mapping")
         assert action_mapping is not None
@@ -321,6 +325,10 @@ class LiveView(QWidget):
         self.marker_x_btn = QPushButton("X")
         self.marker_y_btn = QPushButton("Y")
         self.marker_clear_btn = QPushButton("Clear")
+        self.marker_xy_btn.setToolTip("Add XY markers (right-click marker to remove)")
+        self.marker_x_btn.setToolTip("Add X marker (right-click marker to remove)")
+        self.marker_y_btn.setToolTip("Add Y marker (right-click marker to remove)")
+        self.marker_clear_btn.setToolTip("Clear all markers")
         for btn in [self.marker_xy_btn, self.marker_x_btn, self.marker_y_btn, self.marker_clear_btn]:
             btn.setStyleSheet("font-size: 10px; padding: 2px 8px;")
             ctrl_row.addWidget(btn)
@@ -329,6 +337,13 @@ class LiveView(QWidget):
         self.marker_x_btn.clicked.connect(lambda: self._on_add_marker("x"))
         self.marker_y_btn.clicked.connect(lambda: self._on_add_marker("y"))
         self.marker_clear_btn.clicked.connect(self._on_clear_markers)
+        
+        ctrl_row.addSpacing(10)
+        self.laser_detect_btn = QPushButton("Laser detection")
+        self.laser_detect_btn.setStyleSheet("font-size: 10px; padding: 2px 8px;")
+        self.laser_detect_btn.setToolTip("Detect bright Gaussian laser spot on camera and place markers at center")
+        self.laser_detect_btn.clicked.connect(self._on_laser_detection)
+        ctrl_row.addWidget(self.laser_detect_btn)
         
         ctrl_row.addStretch()
         global_layout.addLayout(ctrl_row)
@@ -623,6 +638,28 @@ class LiveView(QWidget):
         self.spectrum_plot.remove_markers()
         self.image_plot.remove_markers()
 
+    def _on_laser_detection(self):
+        """Detect laser spot on camera and place markers at center."""
+        if self.view_combo.currentText() != "Image":
+            self.view_combo.setCurrentText("Image")
+
+        coords = self.image_plot.detect_and_mark_laser()
+        if coords is None:
+            if self.image_plot.imv.image is None:
+                QMessageBox.information(
+                    self,
+                    "Laser Detection",
+                    "No camera frame is currently available.\nPlease ensure acquisition is running."
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    "Laser Detection",
+                    "No distinct laser spot was detected in the camera image."
+                )
+        else:
+            logger.info(f"Laser spot detected at X={coords[0]:.2f}, Y={coords[1]:.2f}")
+
     def _get_filtered_metadata(self) -> dict:
         """Collect metadata from hardware and filter out inactive cameras."""
         meta = self.hw.collect_metadata()
@@ -840,6 +877,85 @@ class LiveView(QWidget):
         except Exception as e:
             logger.error(f"Failed to start power series: {e}")
             QMessageBox.critical(self, "Sequence Error", f"Could not start power series: {e}")
+
+    def _on_run_polarization_series_clicked(self):
+        """Handle 'Polarization Series' menu action."""
+        main_window = self.window()
+        from .automation_panel import AutomationPanel, PolarizationSeriesWorker
+
+        automation_panel = None
+        if main_window:
+            automation_panel = main_window.findChild(AutomationPanel)
+            if not automation_panel and hasattr(main_window, 'automation_panel'):
+                automation_panel = main_window.automation_panel
+
+        if not automation_panel:
+            QMessageBox.warning(self, "Error", "Could not find Automation Panel.")
+            return
+
+        angles = automation_panel.get_polarization_series_steps()
+        if not angles:
+            QMessageBox.warning(self, "Empty Sequence", "The polarization series is empty.")
+            return
+
+        device_id = automation_panel.get_polarization_device_id()
+        device_name = automation_panel.get_polarization_device_name()
+        stab_delay = automation_panel.get_pol_stabilization_delay()
+
+        from .sequence_dialog import PolarizationSeriesSummaryDialog
+        dlg = PolarizationSeriesSummaryDialog(
+            angles, device_id=device_id, device_name=device_name,
+            stabilization_delay=stab_delay, parent=self
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        try:
+            bg_meta = self._get_filtered_metadata()
+            p_val = self.manual_power_spin.value()
+            p_unit = self.power_unit_combo.currentText()
+            manual_power_w = p_val * (1e-3 if p_unit == "mW" else 1e-6 if p_unit == "µW" else 1e-9)
+
+            bg_meta['Laser'] = {
+                'Wavelength (nm)': self.laser_wl_box.value(),
+                'Mode': self.laser_mode_combo.currentText(),
+                'Excitation Power (W)': manual_power_w
+            }
+            bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
+            bg_meta['Objective'] = self.objective_box.currentText()
+
+            save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(save_dir, "polarization_series")
+            if not save_dir:
+                return
+            processing_mode = self.hw.data_processing_mode
+
+            self._seq_worker = PolarizationSeriesWorker(
+                self.hw, device_id, angles, save_dir, metadata=bg_meta,
+                background=self.background_frame,
+                processing_mode=processing_mode,
+                stabilization_delay=stab_delay
+            )
+            self._seq_worker.progress.connect(self._on_seq_progress)
+            self._seq_worker.finished.connect(self._on_seq_finished)
+            self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
+
+            self.sequence_started.emit(angles, angles[0], 1)
+
+            self.run_sequence_btn.setEnabled(False)
+            self.run_sequence_btn.setText("Polarization Series Running...")
+            self.pause_resume_btn.setEnabled(True)
+            self.pause_resume_btn.setIcon(self.icon_pause)
+            self.pause_resume_btn.setToolTip("Pause Sequence")
+            self.abort_sequence_btn.setEnabled(True)
+            self.bg_status_label.setText("SEQUENCE RUNNING")
+            self.bg_status_label.setStyleSheet("color: red; font-weight: bold;")
+
+            self._seq_worker.start()
+
+        except Exception as e:
+            logger.error(f"Failed to start polarization series: {e}")
+            QMessageBox.critical(self, "Sequence Error", f"Could not start polarization series: {e}")
             self.run_sequence_btn.setEnabled(True)
             self.run_sequence_btn.setText("Start Sequence")
 

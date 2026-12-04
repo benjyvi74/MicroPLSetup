@@ -12,7 +12,7 @@ from ..qt import (
     QTableWidget, QTableWidgetItem, Qt, QComboBox,
     QHeaderView, QThread, pyqtSignal, QFileDialog,
     QMessageBox, QTabWidget, QCheckBox, QSplitter, QSizePolicy,
-    QtGui, QtCore, QFrame, QTimer, QDialog, QGridLayout, QLineEdit
+    QtGui, QtCore, QFrame, QTimer, QDialog, QGridLayout, QLineEdit, QRadioButton
 )
 
 from ..hardware.manager import HardwareManager
@@ -618,6 +618,8 @@ class LaserHeatingWorker(QThread):
         6. Persistence: Save to CSV and emit signal to the GUI for real-time plotting.
         """
         polarizer = self.hw.polarizer
+        hwp1 = self.hw.hwp1
+        hwp2 = self.hw.hwp2
         shutter = self.hw.shutter
         cam = self.hw.get_spectroscopy_camera()
         cal = self.hw.polarizer_calibration
@@ -1013,6 +1015,149 @@ class MappingWorker(QThread):
             
             self.measurement_ready.emit(x_axis, result.intensities, step_name)
 
+
+class PolarizationSeriesWorker(QThread):
+    """
+    Background worker to execute a polarization angle sweep sequence.
+    Rotates the selected KDC101 stage (HWP1, HWP2, or Polarizer) to each target angle and acquires a spectrum.
+    """
+    progress = pyqtSignal(int, str, int)
+    measurement_ready = pyqtSignal(np.ndarray, np.ndarray, str)
+    finished = pyqtSignal(bool, str)
+
+    DEVICE_LABELS = {
+        'hwp1': 'Half-Wave Plate 1',
+        'hwp2': 'Half-Wave Plate 2',
+        'polarizer': 'Polarizer',
+    }
+
+    def __init__(self, hardware_manager, device_id: str, angles: List[float],
+                 data_dir: str, metadata: Dict[str, Any],
+                 background: Optional[np.ndarray] = None,
+                 background_exposure: Optional[float] = None,
+                 processing_mode: str = "Raw Data",
+                 stabilization_delay: float = 1.0):
+        super().__init__()
+        self.hw = hardware_manager
+        self.device_id = device_id
+        self.angles = angles
+        self.data_dir = data_dir
+        self.metadata = metadata
+        self.background = background
+        self.background_exposure = background_exposure
+        self.processing_mode = processing_mode
+        self.stabilization_delay = stabilization_delay
+        self._running = True
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+
+    def stop(self):
+        self._running = False
+        self._pause_event.set()
+
+    def pause(self):
+        self._pause_event.clear()
+
+    def resume(self):
+        self._pause_event.set()
+
+    def run(self):
+        try:
+            self._execute_sequence()
+        except Exception as e:
+            logger.error(f"Polarization sequence execution failed: {e}")
+            self.finished.emit(False, str(e))
+
+    def _execute_sequence(self):
+        rotator = self.hw.get_instrument(self.device_id)
+        shutter = self.hw.shutter
+        cam = self.hw.get_spectroscopy_camera()
+        acc_cfg = self.hw.get_accessory_config(self.device_id) or {}
+        device_label = acc_cfg.get('name') or self.DEVICE_LABELS.get(self.device_id, self.device_id)
+
+        if not rotator or not rotator.is_connected():
+            raise RuntimeError(f"{device_label} (KDC101) not connected")
+        if not cam or not cam.is_connected():
+            raise RuntimeError("Spectrometer camera not connected")
+
+        os.makedirs(self.data_dir, exist_ok=True)
+        total_steps = len(self.angles)
+
+        for i, target_angle in enumerate(self.angles):
+            self._pause_event.wait()
+            if not self._running:
+                break
+
+            step_idx = i + 1
+            percent = int((i / total_steps) * 100)
+            a_str = f"{target_angle:.2f}°"
+            self.progress.emit(step_idx, f"Moving {device_label} to {a_str}", percent)
+
+            if shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+            rotator.move_to(target_angle)
+            while rotator.is_moving() and self._running:
+                self._pause_event.wait()
+                time.sleep(0.1)
+
+            if not self._running:
+                break
+            self._pause_event.wait()
+            time.sleep(self.stabilization_delay)
+
+            # Acquire spectrum
+            self.progress.emit(step_idx, f"Acquiring {a_str}", percent)
+            if shutter:
+                shutter.set_shutter(True, channel=self.hw.shutter_channel)
+
+            exposure_time = cam.get_exposure()
+            time.sleep(max(1.0, exposure_time))
+
+            x_axis = self.hw.get_wavelength_axis()
+            if x_axis is None:
+                det_size = cam.get_info().get('detector_size', (1024, 256))
+                x_axis = np.arange(det_size[0])
+            raw_data = acquire_spectrum_synchronized(cam, self.hw)
+            if raw_data.ndim == 2:
+                raw_data = np.sum(raw_data, axis=0)
+
+            if shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+
+            result = MeasurementResult(
+                timestamp=datetime.now(),
+                integration_time=exposure_time,
+                metadata=self.metadata.copy(),
+                wavelengths=x_axis,
+                intensities=raw_data,
+                background=self.background,
+                background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None
+            )
+            result.process(self.processing_mode)
+
+            result.metadata['Step'] = {
+                'Step Type': 'Polarization Series',
+                'Device': device_label,
+                'Device ID': self.device_id,
+                'Sequence Step Number': step_idx,
+                'Target Angle (°)': target_angle,
+            }
+
+            a_file = f"{target_angle:.2f}deg".replace(".", ",")
+            step_name = f"pol_{step_idx:03d}_{self.device_id}_{a_file}"
+            save_path = os.path.join(self.data_dir, f"{step_name}.csv")
+
+            dm = DataManager(data_root=self.data_dir)
+            dm.save_spectrum(result, save_path)
+
+            self.measurement_ready.emit(x_axis, result.intensities, step_name)
+
+        if not self._running:
+            self.finished.emit(False, "Polarization series aborted by user")
+        else:
+            self.progress.emit(total_steps, "Complete", 100)
+            self.finished.emit(True, f"Polarization series complete. Data saved to {self.data_dir}")
+
         if not self._running:
             self.finished.emit(False, "Mapping aborted")
         else:
@@ -1069,6 +1214,8 @@ class PowerSeriesWorker(QThread):
 
     def _execute_sequence(self):
         polarizer = self.hw.polarizer
+        hwp1 = self.hw.hwp1
+        hwp2 = self.hw.hwp2
         shutter = self.hw.shutter
         cam = self.hw.get_spectroscopy_camera()
         cal = self.hw.polarizer_calibration
@@ -1160,6 +1307,149 @@ class PowerSeriesWorker(QThread):
             
             self.measurement_ready.emit(x_axis, result.intensities, step_name)
 
+
+class PolarizationSeriesWorker(QThread):
+    """
+    Background worker to execute a polarization angle sweep sequence.
+    Rotates the selected KDC101 stage (HWP1, HWP2, or Polarizer) to each target angle and acquires a spectrum.
+    """
+    progress = pyqtSignal(int, str, int)
+    measurement_ready = pyqtSignal(np.ndarray, np.ndarray, str)
+    finished = pyqtSignal(bool, str)
+
+    DEVICE_LABELS = {
+        'hwp1': 'Half-Wave Plate 1',
+        'hwp2': 'Half-Wave Plate 2',
+        'polarizer': 'Polarizer',
+    }
+
+    def __init__(self, hardware_manager, device_id: str, angles: List[float],
+                 data_dir: str, metadata: Dict[str, Any],
+                 background: Optional[np.ndarray] = None,
+                 background_exposure: Optional[float] = None,
+                 processing_mode: str = "Raw Data",
+                 stabilization_delay: float = 1.0):
+        super().__init__()
+        self.hw = hardware_manager
+        self.device_id = device_id
+        self.angles = angles
+        self.data_dir = data_dir
+        self.metadata = metadata
+        self.background = background
+        self.background_exposure = background_exposure
+        self.processing_mode = processing_mode
+        self.stabilization_delay = stabilization_delay
+        self._running = True
+        self._pause_event = threading.Event()
+        self._pause_event.set()
+
+    def stop(self):
+        self._running = False
+        self._pause_event.set()
+
+    def pause(self):
+        self._pause_event.clear()
+
+    def resume(self):
+        self._pause_event.set()
+
+    def run(self):
+        try:
+            self._execute_sequence()
+        except Exception as e:
+            logger.error(f"Polarization sequence execution failed: {e}")
+            self.finished.emit(False, str(e))
+
+    def _execute_sequence(self):
+        rotator = self.hw.get_instrument(self.device_id)
+        shutter = self.hw.shutter
+        cam = self.hw.get_spectroscopy_camera()
+        acc_cfg = self.hw.get_accessory_config(self.device_id) or {}
+        device_label = acc_cfg.get('name') or self.DEVICE_LABELS.get(self.device_id, self.device_id)
+
+        if not rotator or not rotator.is_connected():
+            raise RuntimeError(f"{device_label} (KDC101) not connected")
+        if not cam or not cam.is_connected():
+            raise RuntimeError("Spectrometer camera not connected")
+
+        os.makedirs(self.data_dir, exist_ok=True)
+        total_steps = len(self.angles)
+
+        for i, target_angle in enumerate(self.angles):
+            self._pause_event.wait()
+            if not self._running:
+                break
+
+            step_idx = i + 1
+            percent = int((i / total_steps) * 100)
+            a_str = f"{target_angle:.2f}°"
+            self.progress.emit(step_idx, f"Moving {device_label} to {a_str}", percent)
+
+            if shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+            rotator.move_to(target_angle)
+            while rotator.is_moving() and self._running:
+                self._pause_event.wait()
+                time.sleep(0.1)
+
+            if not self._running:
+                break
+            self._pause_event.wait()
+            time.sleep(self.stabilization_delay)
+
+            # Acquire spectrum
+            self.progress.emit(step_idx, f"Acquiring {a_str}", percent)
+            if shutter:
+                shutter.set_shutter(True, channel=self.hw.shutter_channel)
+
+            exposure_time = cam.get_exposure()
+            time.sleep(max(1.0, exposure_time))
+
+            x_axis = self.hw.get_wavelength_axis()
+            if x_axis is None:
+                det_size = cam.get_info().get('detector_size', (1024, 256))
+                x_axis = np.arange(det_size[0])
+            raw_data = acquire_spectrum_synchronized(cam, self.hw)
+            if raw_data.ndim == 2:
+                raw_data = np.sum(raw_data, axis=0)
+
+            if shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+
+            result = MeasurementResult(
+                timestamp=datetime.now(),
+                integration_time=exposure_time,
+                metadata=self.metadata.copy(),
+                wavelengths=x_axis,
+                intensities=raw_data,
+                background=self.background,
+                background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None
+            )
+            result.process(self.processing_mode)
+
+            result.metadata['Step'] = {
+                'Step Type': 'Polarization Series',
+                'Device': device_label,
+                'Device ID': self.device_id,
+                'Sequence Step Number': step_idx,
+                'Target Angle (°)': target_angle,
+            }
+
+            a_file = f"{target_angle:.2f}deg".replace(".", ",")
+            step_name = f"pol_{step_idx:03d}_{self.device_id}_{a_file}"
+            save_path = os.path.join(self.data_dir, f"{step_name}.csv")
+
+            dm = DataManager(data_root=self.data_dir)
+            dm.save_spectrum(result, save_path)
+
+            self.measurement_ready.emit(x_axis, result.intensities, step_name)
+
+        if not self._running:
+            self.finished.emit(False, "Polarization series aborted by user")
+        else:
+            self.progress.emit(total_steps, "Complete", 100)
+            self.finished.emit(True, f"Polarization series complete. Data saved to {self.data_dir}")
+
         if not self._running:
             self.finished.emit(False, "Sequence aborted")
         else:
@@ -1216,6 +1506,8 @@ class CustomSequenceWorker(QThread):
 
     def _execute_sequence(self):
         polarizer = self.hw.polarizer
+        hwp1 = self.hw.hwp1
+        hwp2 = self.hw.hwp2
         shutter = self.hw.shutter
         stage_x = self.hw.stage_x
         stage_y = self.hw.stage_y
@@ -1270,12 +1562,18 @@ class CustomSequenceWorker(QThread):
                 shutter.set_shutter(open_state, channel=self.hw.shutter_channel)
                 time.sleep(0.5) # small stabilization delay
 
-            elif action == "Polarizer Angle":
-                if not polarizer or not polarizer.is_connected():
-                    raise RuntimeError("Polarizer not connected")
+            elif action in ("Polarizer Angle", "HWP1 Angle", "HWP2 Angle"):
+                rotators = {
+                    "Polarizer Angle": (polarizer, "Polarizer"),
+                    "HWP1 Angle": (hwp1, "HWP1"),
+                    "HWP2 Angle": (hwp2, "HWP2"),
+                }
+                rotator, label = rotators[action]
+                if not rotator or not rotator.is_connected():
+                    raise RuntimeError(f"{label} not connected")
                 angle = params.get('angle', 0.0)
-                polarizer.move_to(angle)
-                while polarizer.is_moving() and self._running:
+                rotator.move_to(angle)
+                while rotator.is_moving() and self._running:
                     self._pause_event.wait()
                     time.sleep(0.1)
                 time.sleep(0.5)
@@ -1577,6 +1875,10 @@ class AutomationPanel(QWidget):
         # Power Series Tab
         power_group = self._create_power_series_group()
         self.seq_tabs.addTab(power_group, "Power Series")
+
+        # Polarization Tab
+        polarization_group = self._create_polarization_series_group()
+        self.seq_tabs.addTab(polarization_group, "Polarization")
 
         # XY Mapping Tab
         mapping_group = self._create_mapping_group()
@@ -2047,26 +2349,49 @@ class AutomationPanel(QWidget):
 
         gen_layout.addWidget(QLabel("Start:"))
         self.ps_start_combo = QComboBox()
-        self.ps_start_combo.setFixedWidth(120)
+        self.ps_start_combo.setFixedWidth(110)
         gen_layout.addWidget(self.ps_start_combo)
 
         gen_layout.addWidget(QLabel("End:"))
         self.ps_end_combo = QComboBox()
-        self.ps_end_combo.setFixedWidth(120)
+        self.ps_end_combo.setFixedWidth(110)
         gen_layout.addWidget(self.ps_end_combo)
 
-        gen_layout.addWidget(QLabel("Steps:"))
+        self.ps_mode_count_radio = QRadioButton("Number of values:")
+        self.ps_mode_count_radio.setChecked(True)
+        gen_layout.addWidget(self.ps_mode_count_radio)
+
         self.ps_steps_spin = QSpinBox()
         self.ps_steps_spin.setRange(2, 100)
         self.ps_steps_spin.setValue(10)
-        self.ps_steps_spin.setFixedWidth(60)
+        self.ps_steps_spin.setFixedWidth(55)
         gen_layout.addWidget(self.ps_steps_spin)
+
+        self.ps_mode_step_radio = QRadioButton("Step size:")
+        gen_layout.addWidget(self.ps_mode_step_radio)
+
+        self.ps_step_size_spin = QDoubleSpinBox()
+        self.ps_step_size_spin.setRange(0.01, 10000.0)
+        self.ps_step_size_spin.setDecimals(2)
+        self.ps_step_size_spin.setValue(10.0)
+        self.ps_step_size_spin.setFixedWidth(70)
+        self.ps_step_size_spin.setEnabled(False)
+        gen_layout.addWidget(self.ps_step_size_spin)
+
+        self.ps_step_unit_combo = QComboBox()
+        self.ps_step_unit_combo.addItems(["nW", "µW", "mW"])
+        self.ps_step_unit_combo.setCurrentText("µW")
+        self.ps_step_unit_combo.setFixedWidth(55)
+        self.ps_step_unit_combo.setEnabled(False)
+        gen_layout.addWidget(self.ps_step_unit_combo)
+
+        self.ps_mode_count_radio.toggled.connect(self._on_ps_sweep_mode_changed)
 
         self.ps_log_check = QCheckBox("Log")
         gen_layout.addWidget(self.ps_log_check)
 
         gen_btn = QPushButton("Generate")
-        gen_btn.setFixedWidth(100)
+        gen_btn.setFixedWidth(90)
         gen_btn.clicked.connect(self._on_generate_power_sweep)
         gen_layout.addWidget(gen_btn)
         
@@ -2127,6 +2452,354 @@ class AutomationPanel(QWidget):
     def get_ps_stabilization_delay(self) -> float:
         """Get the stabilization delay for power series in seconds."""
         return self.ps_stab_spin.value()
+
+    def _create_polarization_series_group(self) -> QGroupBox:
+        """Create controls for the automated polarization angle series sequence."""
+        group = QGroupBox("Polarization Sequence Editor")
+        group.setStyleSheet("QGroupBox { font-weight: bold; }")
+        layout = QVBoxLayout()
+        layout.setContentsMargins(5, 5, 5, 5)
+        group.setLayout(layout)
+
+        # --- Sequence Table Toolbar ---
+        table_toolbar = QHBoxLayout()
+
+        add_btn = QPushButton("+")
+        add_btn.setFixedWidth(30)
+        add_btn.clicked.connect(self._on_add_pol_step)
+        table_toolbar.addWidget(add_btn)
+
+        remove_btn = QPushButton("-")
+        remove_btn.setFixedWidth(30)
+        remove_btn.clicked.connect(self._on_remove_pol_step)
+        table_toolbar.addWidget(remove_btn)
+
+        clear_btn = QPushButton("Clear All")
+        clear_btn.setFixedWidth(80)
+        clear_btn.clicked.connect(self._on_clear_pol_steps)
+        table_toolbar.addWidget(clear_btn)
+
+        table_toolbar.addSpacing(12)
+        table_toolbar.addWidget(QLabel("Stage:"))
+        self.pol_device_combo = QComboBox()
+        self.pol_device_combo.setFixedWidth(160)
+        table_toolbar.addWidget(self.pol_device_combo)
+
+        self._refresh_polarization_devices()
+        if self.hw.service:
+            self.hw.service.hw_config_changed.connect(self._refresh_polarization_devices)
+
+        table_toolbar.addStretch()
+        layout.addLayout(table_toolbar)
+
+        # --- Sweep Generator Tool ---
+        gen_group = QGroupBox("Sweep Generator")
+        gen_group.setStyleSheet("QGroupBox { font-weight: normal; }")
+        gen_layout = QHBoxLayout()
+        gen_group.setLayout(gen_layout)
+
+        gen_layout.addWidget(QLabel("Start:"))
+        self.pol_start_spin = QDoubleSpinBox()
+        self.pol_start_spin.setRange(-360.0, 360.0)
+        self.pol_start_spin.setDecimals(2)
+        self.pol_start_spin.setValue(0.0)
+        self.pol_start_spin.setSuffix(" °")
+        self.pol_start_spin.setFixedWidth(85)
+        gen_layout.addWidget(self.pol_start_spin)
+
+        gen_layout.addWidget(QLabel("End:"))
+        self.pol_end_spin = QDoubleSpinBox()
+        self.pol_end_spin.setRange(-360.0, 360.0)
+        self.pol_end_spin.setDecimals(2)
+        self.pol_end_spin.setValue(180.0)
+        self.pol_end_spin.setSuffix(" °")
+        self.pol_end_spin.setFixedWidth(85)
+        gen_layout.addWidget(self.pol_end_spin)
+
+        self.pol_mode_count_radio = QRadioButton("Number of values:")
+        self.pol_mode_count_radio.setChecked(True)
+        gen_layout.addWidget(self.pol_mode_count_radio)
+
+        self.pol_steps_spin = QSpinBox()
+        self.pol_steps_spin.setRange(2, 360)
+        self.pol_steps_spin.setValue(10)
+        self.pol_steps_spin.setFixedWidth(55)
+        gen_layout.addWidget(self.pol_steps_spin)
+
+        self.pol_mode_step_radio = QRadioButton("Step size:")
+        gen_layout.addWidget(self.pol_mode_step_radio)
+
+        self.pol_step_size_spin = QDoubleSpinBox()
+        self.pol_step_size_spin.setRange(0.01, 360.0)
+        self.pol_step_size_spin.setDecimals(2)
+        self.pol_step_size_spin.setValue(15.0)
+        self.pol_step_size_spin.setSuffix(" °")
+        self.pol_step_size_spin.setFixedWidth(85)
+        self.pol_step_size_spin.setEnabled(False)
+        gen_layout.addWidget(self.pol_step_size_spin)
+
+        self.pol_mode_count_radio.toggled.connect(self._on_pol_sweep_mode_changed)
+
+        gen_btn = QPushButton("Generate")
+        gen_btn.setFixedWidth(90)
+        gen_btn.clicked.connect(self._on_generate_pol_sweep)
+        gen_layout.addWidget(gen_btn)
+
+        gen_layout.addStretch()
+        layout.addWidget(gen_group)
+
+        # --- Table ---
+        self.pol_seq_table = ReorderableTableWidget()
+        self.pol_seq_table.setColumnCount(2)
+        self.pol_seq_table.setHorizontalHeaderLabels(["Step #", "Angle (°)"])
+        self.pol_seq_table.order_changed.connect(self._reindex_pol_steps)
+        pol_header = self.pol_seq_table.horizontalHeader()
+        if pol_header is not None:
+            pol_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.pol_seq_table.setSelectionBehavior(QHeaderView.SelectionBehavior.SelectRows)
+        self.pol_seq_table.setSelectionMode(QHeaderView.SelectionMode.ExtendedSelection)
+        layout.addWidget(self.pol_seq_table)
+
+        # --- Parameters & Run ---
+        param_layout = QHBoxLayout()
+        param_layout.addWidget(QLabel("Stabilization Delay (s):"))
+        self.pol_stab_spin = QDoubleSpinBox()
+        self.pol_stab_spin.setRange(0, 60)
+        self.pol_stab_spin.setValue(1.0)
+        self.pol_stab_spin.setFixedWidth(80)
+        param_layout.addWidget(self.pol_stab_spin)
+
+        param_layout.addStretch()
+
+        self.pol_run_btn = QPushButton("START POLARIZATION SERIES")
+        self.pol_run_btn.setFixedWidth(190)
+        self.pol_run_btn.clicked.connect(self._on_run_polarization_series)
+        self.pol_run_btn.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold;")
+        self.pol_run_btn.hide()
+        param_layout.addWidget(self.pol_run_btn)
+
+        layout.addLayout(param_layout)
+        return group
+
+    def _refresh_polarization_devices(self):
+        """Refresh the polarization stage selector from current hardware config."""
+        if not hasattr(self, 'pol_device_combo'):
+            return
+        current_id = self.pol_device_combo.currentData()
+        self.pol_device_combo.blockSignals(True)
+        self.pol_device_combo.clear()
+
+        accessories = self.hw.config.get('hardware', {}).get('accessories', [])
+        rotators = [
+            acc for acc in accessories
+            if acc.get('driver') == 'kdc101'
+            and (acc.get('scale') == 'PRM1-Z8' or acc.get('id') in ('hwp1', 'hwp2', 'polarizer'))
+        ]
+        enabled_rotators = [acc for acc in rotators if acc.get('enabled', True)]
+        for acc in (enabled_rotators or rotators):
+            acc_id = acc.get('id', '')
+            self.pol_device_combo.addItem(acc.get('name', acc_id), acc_id)
+
+        if current_id is not None:
+            idx = self.pol_device_combo.findData(current_id)
+            if idx >= 0:
+                self.pol_device_combo.setCurrentIndex(idx)
+        self.pol_device_combo.blockSignals(False)
+
+    def get_polarization_series_steps(self) -> List[float]:
+        """Get the list of target angles (degrees) from the polarization series table."""
+        angles = []
+        for r in range(self.pol_seq_table.rowCount()):
+            spin = self.pol_seq_table.cellWidget(r, 1)
+            if isinstance(spin, QDoubleSpinBox):
+                angles.append(float(spin.value()))
+        return angles
+
+    def get_polarization_device_id(self) -> str:
+        """Get the selected rotative stage ID for polarization series."""
+        return str(self.pol_device_combo.currentData() or "hwp1")
+
+    def get_polarization_device_name(self) -> str:
+        """Get the display name of the selected rotative stage for polarization series."""
+        return self.pol_device_combo.currentText()
+
+    def get_pol_stabilization_delay(self) -> float:
+        """Get the stabilization delay for polarization series in seconds."""
+        return self.pol_stab_spin.value()
+
+    def _create_angle_spinbox(self, value: float = 0.0) -> QDoubleSpinBox:
+        """Create a standardized angle spinbox for the polarization sequence table."""
+        spin = QDoubleSpinBox()
+        spin.setRange(-360.0, 360.0)
+        spin.setDecimals(2)
+        spin.setValue(value)
+        spin.setSuffix(" °")
+        return spin
+
+    def _on_pol_sweep_mode_changed(self, is_count_mode: bool):
+        """Toggle between number-of-values and step-size sweep inputs."""
+        self.pol_steps_spin.setEnabled(is_count_mode)
+        self.pol_step_size_spin.setEnabled(not is_count_mode)
+
+    def _on_generate_pol_sweep(self):
+        start_a = self.pol_start_spin.value()
+        end_a = self.pol_end_spin.value()
+
+        if self.pol_mode_count_radio.isChecked():
+            steps = self.pol_steps_spin.value()
+            angles = np.linspace(start_a, end_a, steps)
+        else:
+            step_size = self.pol_step_size_spin.value()
+            if abs(end_a - start_a) < 1e-9:
+                angles = np.array([start_a])
+            else:
+                signed_step = step_size if end_a >= start_a else -step_size
+                count = int(np.floor(abs(end_a - start_a) / step_size + 1e-9)) + 1
+                angles = start_a + np.arange(count) * signed_step
+
+        self.pol_seq_table.setRowCount(0)
+        self.pol_seq_table.setSortingEnabled(False)
+        self.pol_seq_table.blockSignals(True)
+        try:
+            for i, angle in enumerate(angles):
+                row = self.pol_seq_table.rowCount()
+                self.pol_seq_table.insertRow(row)
+
+                step_item = QTableWidgetItem(str(i + 1))
+                step_item.setFlags(step_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.pol_seq_table.setItem(row, 0, step_item)
+
+                self.pol_seq_table.setCellWidget(row, 1, self._create_angle_spinbox(float(angle)))
+        finally:
+            self.pol_seq_table.blockSignals(False)
+
+        self.pol_seq_table.setSortingEnabled(True)
+
+    def _on_add_pol_step(self):
+        row = self.pol_seq_table.currentRow()
+        if row < 0:
+            row = self.pol_seq_table.rowCount()
+        else:
+            row += 1
+
+        self.pol_seq_table.setSortingEnabled(False)
+        self.pol_seq_table.insertRow(row)
+
+        step_item = QTableWidgetItem()
+        step_item.setFlags(step_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.pol_seq_table.setItem(row, 0, step_item)
+
+        self.pol_seq_table.setCellWidget(row, 1, self._create_angle_spinbox(0.0))
+        self._reindex_pol_steps()
+        self.pol_seq_table.setSortingEnabled(True)
+
+    def _on_remove_pol_step(self):
+        sel_model = self.pol_seq_table.selectionModel()
+        selected_rows = [r.row() for r in sel_model.selectedRows()] if sel_model is not None else []
+        if not selected_rows:
+            curr = self.pol_seq_table.currentRow()
+            if curr >= 0:
+                selected_rows = [curr]
+            else:
+                curr = self.pol_seq_table.rowCount() - 1
+                if curr >= 0:
+                    selected_rows = [curr]
+
+        if selected_rows:
+            self.pol_seq_table.setSortingEnabled(False)
+            self.pol_seq_table.blockSignals(True)
+            try:
+                for r in sorted(selected_rows, reverse=True):
+                    self.pol_seq_table.removeRow(r)
+            finally:
+                self.pol_seq_table.blockSignals(False)
+            self._reindex_pol_steps()
+            self.pol_seq_table.setSortingEnabled(True)
+
+    def _on_clear_pol_steps(self):
+        self.pol_seq_table.setRowCount(0)
+
+    def _reindex_pol_steps(self):
+        """Update the Step # column for all rows in the polarization table."""
+        self.pol_seq_table.setSortingEnabled(False)
+        self.pol_seq_table.blockSignals(True)
+        try:
+            for r in range(self.pol_seq_table.rowCount()):
+                item = self.pol_seq_table.item(r, 0)
+                if not item:
+                    item = QTableWidgetItem()
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self.pol_seq_table.setItem(r, 0, item)
+                item.setData(Qt.ItemDataRole.EditRole, r + 1)
+                item.setText(str(r + 1))
+        finally:
+            self.pol_seq_table.blockSignals(False)
+        self.pol_seq_table.setSortingEnabled(True)
+
+    def _on_run_polarization_series(self):
+        """Initialize and start the background polarization series worker."""
+        if self._worker and self._worker.isRunning():
+            self.stop_sequence()
+            return
+
+        angles = self.get_polarization_series_steps()
+        if not angles:
+            QMessageBox.warning(self, "Empty Sequence", "Please generate a polarization sweep first.")
+            return
+
+        device_id = self.get_polarization_device_id()
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        data_dir = os.path.join(self.hw.config.get('paths', {}).get('data_root', './data'), f"polarization_series_{timestamp}")
+
+        metadata = self.hw.collect_metadata()
+        processing_mode = self.hw.data_processing_mode
+        stab_delay = self.pol_stab_spin.value()
+
+        background = None
+        main_win = self.window()
+        if hasattr(main_win, 'live_view'):
+            background = main_win.live_view.background_frame
+
+        self._worker = PolarizationSeriesWorker(
+            self.hw, device_id, angles, data_dir, metadata,
+            background=background,
+            processing_mode=processing_mode,
+            stabilization_delay=stab_delay
+        )
+        self._worker.progress.connect(self._on_pol_progress)
+        self._worker.finished.connect(self._on_pol_finished)
+        self._worker.measurement_ready.connect(self.measurement_ready.emit)
+
+        self.sequence_started.emit(angles, angles[0], 1)
+
+        self.pol_run_btn.setText("STOP POLARIZATION SERIES")
+        self.pol_run_btn.setStyleSheet("background-color: #c0392b; color: white; font-weight: bold;")
+        self.pol_run_btn.setEnabled(True)
+        self.heating_run_btn.setEnabled(False)
+        self.power_run_btn.setEnabled(False)
+
+        self._worker.start()
+
+    def _on_pol_progress(self, step_idx, status, percent):
+        if 0 < step_idx <= self.pol_seq_table.rowCount():
+            item = self.pol_seq_table.item(step_idx - 1, 0)
+            if item is not None:
+                self.pol_seq_table.scrollToItem(item)
+        self.step_progress.emit(step_idx, status, percent)
+
+    def _on_pol_finished(self, success, message):
+        self.pol_run_btn.setText("START POLARIZATION SERIES")
+        self.pol_run_btn.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold;")
+        self.pol_run_btn.setEnabled(True)
+        self.heating_run_btn.setEnabled(True)
+        self.power_run_btn.setEnabled(True)
+
+        if success:
+            QMessageBox.information(self, "Polarization Series Complete", message)
+
+        self.sequence_finished.emit(success, message)
+        if not success and "aborted" not in message.lower():
+            QMessageBox.critical(self, "Polarization Series Failed", message)
 
     def get_sequence_steps(self) -> List[Dict[str, Any]]:
         """Public method to retrieve the currently defined sequence steps."""
@@ -2504,6 +3177,12 @@ class AutomationPanel(QWidget):
             if "aborted" not in message.lower():
                 QMessageBox.critical(self, "Sequence Failed", message)
 
+    def _on_ps_sweep_mode_changed(self, is_count_mode: bool):
+        """Toggle between number-of-values and step-size power sweep inputs."""
+        self.ps_steps_spin.setEnabled(is_count_mode)
+        self.ps_step_size_spin.setEnabled(not is_count_mode)
+        self.ps_step_unit_combo.setEnabled(not is_count_mode)
+
     def _on_generate_power_sweep(self):
         """Generate a range of powers from calibrated ones and populate the table."""
         start_w = self.ps_start_combo.currentData()
@@ -2534,10 +3213,25 @@ class AutomationPanel(QWidget):
         if start_w > end_w:
             filtered.reverse()
 
-        if len(filtered) > steps:
-            # Downsample to get exactly the requested number of steps
-            indices = np.round(np.linspace(0, len(filtered) - 1, steps)).astype(int)
-            filtered = [filtered[idx] for idx in indices]
+        if self.ps_mode_count_radio.isChecked():
+            if len(filtered) > steps:
+                # Downsample to get exactly the requested number of steps
+                indices = np.round(np.linspace(0, len(filtered) - 1, steps)).astype(int)
+                filtered = [filtered[idx] for idx in indices]
+        elif filtered:
+            step_w = self.ps_step_size_spin.value() * multipliers.get(self.ps_step_unit_combo.currentText(), 1.0)
+            if abs(end_w - start_w) < epsilon:
+                filtered = [filtered[0]]
+            else:
+                signed_step = step_w if end_w >= start_w else -step_w
+                count = int(np.floor(abs(end_w - start_w) / step_w + 1e-9)) + 1
+                targets = start_w + np.arange(count) * signed_step
+                selected = []
+                for t_w in targets:
+                    nearest = min(filtered, key=lambda pt: abs(pt[0] - t_w))
+                    if not selected or selected[-1][0] != nearest[0]:
+                        selected.append(nearest)
+                filtered = selected
 
         self.power_table.setRowCount(0)
         self.power_table.setSortingEnabled(False)
@@ -2705,7 +3399,7 @@ class AutomationPanel(QWidget):
 
     def _create_mapping_group(self) -> QGroupBox:
         """Create controls for XY Mapping automated scan."""
-        group = QGroupBox("XY Spatial Mapping")
+        group = QGroupBox("XY Spatial Mapping Sequence Editor")
         group.setStyleSheet("QGroupBox { font-weight: bold; }")
         layout = QVBoxLayout()
         layout.setContentsMargins(5, 5, 5, 5)
@@ -3208,6 +3902,8 @@ class AutomationPanel(QWidget):
             "Shutter (linked)",
             "Polarizer Angle",
             "Polarizer Power (calibrated)",
+            "HWP1 Angle",
+            "HWP2 Angle",
             "Move Stage X",
             "Move Stage Y",
             "Collect Spectrum",
@@ -3259,7 +3955,7 @@ class AutomationPanel(QWidget):
             combo.addItem("Close", False)
             self.custom_seq_table.setCellWidget(row, 2, combo)
             
-        elif action == "Polarizer Angle":
+        elif action in ("Polarizer Angle", "HWP1 Angle", "HWP2 Angle"):
             spin = QDoubleSpinBox()
             spin.setRange(0.0, 360.0)
             spin.setValue(0.0)
@@ -3339,7 +4035,7 @@ class AutomationPanel(QWidget):
             params['duration'] = param_widget.value()
         elif action == "Shutter (linked)" and isinstance(param_widget, QComboBox):
             params['open'] = param_widget.currentData()
-        elif action == "Polarizer Angle" and isinstance(param_widget, QDoubleSpinBox):
+        elif action in ("Polarizer Angle", "HWP1 Angle", "HWP2 Angle") and isinstance(param_widget, QDoubleSpinBox):
             params['angle'] = param_widget.value()
         elif action == "Polarizer Power (calibrated)" and isinstance(param_widget, QComboBox):
             params['power_w'] = param_widget.currentData()
@@ -3383,6 +4079,8 @@ class AutomationPanel(QWidget):
                 "Shutter (linked)",
                 "Polarizer Angle",
                 "Polarizer Power (calibrated)",
+                "HWP1 Angle",
+                "HWP2 Angle",
                 "Move Stage X",
                 "Move Stage Y",
                 "Collect Spectrum",
@@ -3407,7 +4105,7 @@ class AutomationPanel(QWidget):
                 if 'open' in params:
                     idx = param_widget.findData(params['open'])
                     if idx >= 0: param_widget.setCurrentIndex(idx)
-            elif action == "Polarizer Angle" and isinstance(param_widget, QDoubleSpinBox):
+            elif action in ("Polarizer Angle", "HWP1 Angle", "HWP2 Angle") and isinstance(param_widget, QDoubleSpinBox):
                 if 'angle' in params: param_widget.setValue(params['angle'])
             elif action == "Polarizer Power (calibrated)" and isinstance(param_widget, QComboBox):
                 if 'power_w' in params:
@@ -3511,6 +4209,8 @@ class AutomationPanel(QWidget):
                 "Shutter (linked)",
                 "Polarizer Angle",
                 "Polarizer Power (calibrated)",
+                "HWP1 Angle",
+                "HWP2 Angle",
                 "Move Stage X",
                 "Move Stage Y",
                 "Collect Spectrum",
@@ -3569,7 +4269,7 @@ class AutomationPanel(QWidget):
                     state = param_widget.currentData()
                     params['open'] = state
                     params_desc = "Open" if state else "Close"
-            elif action == "Polarizer Angle":
+            elif action in ("Polarizer Angle", "HWP1 Angle", "HWP2 Angle"):
                 if isinstance(param_widget, QDoubleSpinBox):
                     angle = param_widget.value()
                     params['angle'] = angle
@@ -3629,6 +4329,9 @@ class AutomationPanel(QWidget):
             self.heating_run_btn.setEnabled(False)
             self.power_run_btn.setText("STOPPING...")
             self.power_run_btn.setEnabled(False)
+            if hasattr(self, 'pol_run_btn'):
+                self.pol_run_btn.setText("STOPPING...")
+                self.pol_run_btn.setEnabled(False)
             if hasattr(self, 'map_run_btn'):
                 self.map_run_btn.setText("STOPPING...")
                 self.map_run_btn.setEnabled(False)

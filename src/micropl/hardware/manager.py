@@ -166,6 +166,8 @@ class HardwareManager:
                 elif a_id == 'polarizer':
                     acc['enabled'] = True
                     acc['serial_number'] = "27271777"
+                elif a_id in ('hwp1', 'hwp2'):
+                    acc['enabled'] = True
                 elif a_id in ('stage_x', 'stage_y'):
                     acc['enabled'] = False
                     
@@ -196,7 +198,7 @@ class HardwareManager:
             # 3. Accessories
             for acc in hw_cfg.setdefault('accessories', []):
                 a_id = acc.get('id')
-                if a_id in ('pm100', 'polarizer'):
+                if a_id in ('pm100', 'polarizer', 'hwp1', 'hwp2'):
                     acc['enabled'] = False
                 elif a_id == 'stage_x':
                     acc['enabled'] = True
@@ -371,6 +373,16 @@ class HardwareManager:
     def polarizer(self) -> Optional[Instrument]:
         """Return the KDC101 instance used as a polarizer."""
         return self.get_instrument('polarizer')
+
+    @property
+    def hwp1(self) -> Optional[Instrument]:
+        """Return the KDC101 instance used as Half-Wave Plate 1."""
+        return self.get_instrument('hwp1')
+
+    @property
+    def hwp2(self) -> Optional[Instrument]:
+        """Return the KDC101 instance used as Half-Wave Plate 2."""
+        return self.get_instrument('hwp2')
 
     @property
     def shutter(self) -> Optional[Instrument]:

@@ -3,6 +3,7 @@ EquipmentSidebar — a container for all hardware control panels.
 """
 
 import logging
+from functools import partial
 from typing import Dict, Any, List
 
 from ..qt import (
@@ -18,7 +19,7 @@ from ..hardware.manager import HardwareManager
 # Individual Panels
 from .monochromator_panel import MonochromatorPanel
 from .powermeter_panel import PowerMeterPanel
-from .polarizer_panel import PolarizerPanel
+from .polarizer_panel import PolarizerPanel, RotationStagePanel
 from .stage_panel import StagePanel # Assume it exists or is stubbed
 from .shutter_panel import ShutterPanel
 
@@ -205,6 +206,8 @@ class EquipmentSidebar(QWidget):
             'mono': MonochromatorPanel,
             'pm100': PowerMeterPanel,
             'polarizer': PolarizerPanel,
+            'hwp1': partial(RotationStagePanel, 'hwp1', 'Half-Wave Plate 1', False),
+            'hwp2': partial(RotationStagePanel, 'hwp2', 'Half-Wave Plate 2', False),
             'shutter': ShutterPanel,
             'stage': StagePanel
         }

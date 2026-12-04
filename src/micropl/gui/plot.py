@@ -8,7 +8,8 @@ import numpy as np
 
 from ..qt import (
     QWidget, QVBoxLayout, pyqtSignal, Qt, 
-    QTableWidget, QTableWidgetItem, QFrame, QHeaderView
+    QTableWidget, QTableWidgetItem, QFrame, QHeaderView,
+    QMenu, QInputDialog, QCursor
 )
 import pyqtgraph as pg
 
@@ -18,6 +19,271 @@ logger = logging.getLogger(__name__)
 pg.setConfigOption('background', 'k')  # Black background
 pg.setConfigOption('foreground', 'w')  # White axes/labels
 pg.setConfigOption('antialias', False) # Performance choice: False is much faster for dynamic data
+
+MARKER_COLORS = [
+    (255, 165, 0, 220),    # Orange
+    (0, 220, 255, 220),    # Cyan
+    (255, 80, 200, 220),   # Magenta
+    (255, 225, 25, 220),   # Yellow
+    (50, 230, 90, 220),    # Emerald Green
+    (255, 95, 75, 220),    # Coral Red
+    (180, 110, 255, 220),  # Violet
+    (30, 215, 215, 220),   # Teal
+]
+
+
+class MarkerLine(pg.InfiniteLine):
+    """
+    Interactive movable marker line with dynamic coordinate label and right-click context menu.
+    """
+    def __init__(
+        self,
+        owner_plot,
+        axis: str,
+        index: int,
+        name: str,
+        pos: float,
+        angle: float,
+        color,
+        **kwargs
+    ):
+        self.owner_plot = owner_plot
+        self.marker_axis = axis.lower()  # 'x' or 'y'
+        self.marker_index = index
+        self.marker_name = name
+        self.marker_color = color
+
+        pen = pg.mkPen(color=color, width=2, style=Qt.PenStyle.DotLine)
+        hover_pen = pg.mkPen(color=color, width=2.5, style=Qt.PenStyle.SolidLine)
+
+        label_color = color[:3] if isinstance(color, (tuple, list)) else color
+        label_opts = {
+            'position': 0.9,
+            'color': label_color,
+            'fill': (20, 20, 20, 200),
+            'border': pg.mkPen(color=color, width=1),
+            'movable': True,
+        }
+
+        super().__init__(
+            pos=pos,
+            angle=angle,
+            movable=True,
+            pen=pen,
+            hoverPen=hover_pen,
+            label=f"{name}: {{value:0.2f}}",
+            labelOpts=label_opts,
+            **kwargs
+        )
+
+    def hoverEvent(self, ev):
+        super().hoverEvent(ev)
+        if not ev.isExit() and self.movable:
+            ev.acceptClicks(Qt.MouseButton.RightButton)
+
+    def mouseClickEvent(self, ev):
+        if self.moving and ev.button() == Qt.MouseButton.RightButton:
+            super().mouseClickEvent(ev)
+            return
+        if ev.button() == Qt.MouseButton.RightButton:
+            ev.accept()
+            pos = ev.screenPos().toPoint() if hasattr(ev, 'screenPos') else QCursor.pos()
+            self._show_context_menu(pos)
+        else:
+            super().mouseClickEvent(ev)
+
+    def _show_context_menu(self, screen_pos):
+        menu = QMenu()
+        rem_act = menu.addAction(f"Remove Marker ({self.marker_name})")
+
+        companion = self._find_companion()
+        rem_pair_act = None
+        if companion is not None:
+            rem_pair_act = menu.addAction(f"Remove Pair ({self.marker_name} & {companion.marker_name})")
+
+        rename_act = menu.addAction("Rename Marker...")
+        menu.addSeparator()
+        clear_act = menu.addAction("Clear All Markers")
+
+        selected = menu.exec(screen_pos)
+        if selected == rem_act:
+            self.owner_plot.remove_marker(self)
+        elif selected == rem_pair_act and companion is not None:
+            self.owner_plot.remove_marker(self)
+            self.owner_plot.remove_marker(companion)
+        elif selected == rename_act:
+            self._prompt_rename()
+        elif selected == clear_act:
+            self.owner_plot.remove_markers()
+
+    def _find_companion(self):
+        """Find companion marker with same index and opposite axis if both exist."""
+        opposite_axis = 'y' if self.marker_axis == 'x' else 'x'
+        for m in getattr(self.owner_plot, '_markers', []):
+            if (
+                m is not self
+                and getattr(m, 'marker_axis', None) == opposite_axis
+                and getattr(m, 'marker_index', None) == self.marker_index
+            ):
+                return m
+        return None
+
+    def _prompt_rename(self):
+        new_name, ok = QInputDialog.getText(
+            None,
+            "Rename Marker",
+            "Marker label:",
+            text=self.marker_name
+        )
+        if ok and new_name.strip():
+            self.set_marker_name(new_name.strip())
+
+    def set_marker_name(self, name: str):
+        self.marker_name = name
+        if hasattr(self, 'label') and self.label is not None:
+            if "{value" in name:
+                self.label.format = name
+            else:
+                self.label.format = f"{name}: {{value:0.2f}}"
+            self.label.valueChanged()
+
+
+def _calculate_marker_position(cx, cy, axis, index, existing_markers, rect):
+    """Calculate an offset position to avoid overlapping previously placed markers at center."""
+    span = rect.width() if axis == 'x' else rect.height()
+    base = cx if axis == 'x' else cy
+    if span <= 0 or np.isnan(span):
+        return base
+
+    near_center = any(
+        abs(getattr(m, 'value', lambda: 0)() - base) < 0.02 * span
+        for m in existing_markers
+        if getattr(m, 'marker_axis', None) == axis
+    )
+    if near_center or index > 1:
+        step = 0.04 * span
+        offset = ((index - 1) % 6 + 1) * (step if index % 2 == 1 else -step)
+        return base + offset
+    return base
+
+
+def _add_marker_to_target(owner, target_item, view_box, marker_type: str):
+    """Helper to add one or more markers to target plot/image item."""
+    rect = view_box.viewRect()
+    cx, cy = rect.center().x(), rect.center().y()
+    m_type = marker_type.lower()
+
+    if m_type == "xy":
+        x_indices = {getattr(m, 'marker_index', None) for m in owner._markers if getattr(m, 'marker_axis', None) == 'x'}
+        y_indices = {getattr(m, 'marker_index', None) for m in owner._markers if getattr(m, 'marker_axis', None) == 'y'}
+        pair_idx = 1
+        while pair_idx in x_indices or pair_idx in y_indices:
+            pair_idx += 1
+
+        color = MARKER_COLORS[(pair_idx - 1) % len(MARKER_COLORS)]
+        pos_x = _calculate_marker_position(cx, cy, 'x', pair_idx, owner._markers, rect)
+        pos_y = _calculate_marker_position(cx, cy, 'y', pair_idx, owner._markers, rect)
+
+        mx = MarkerLine(owner, axis='x', index=pair_idx, name=f"X{pair_idx}", pos=pos_x, angle=90, color=color)
+        my = MarkerLine(owner, axis='y', index=pair_idx, name=f"Y{pair_idx}", pos=pos_y, angle=0, color=color)
+        target_item.addItem(mx, ignoreBounds=True)
+        target_item.addItem(my, ignoreBounds=True)
+        owner._markers.extend([mx, my])
+        return [mx, my]
+
+    elif 'x' in m_type:
+        x_indices = {getattr(m, 'marker_index', None) for m in owner._markers if getattr(m, 'marker_axis', None) == 'x'}
+        idx = 1
+        while idx in x_indices:
+            idx += 1
+        color = MARKER_COLORS[(idx - 1) % len(MARKER_COLORS)]
+        pos_x = _calculate_marker_position(cx, cy, 'x', idx, owner._markers, rect)
+        mx = MarkerLine(owner, axis='x', index=idx, name=f"X{idx}", pos=pos_x, angle=90, color=color)
+        target_item.addItem(mx, ignoreBounds=True)
+        owner._markers.append(mx)
+        return [mx]
+
+    elif 'y' in m_type:
+        y_indices = {getattr(m, 'marker_index', None) for m in owner._markers if getattr(m, 'marker_axis', None) == 'y'}
+        idx = 1
+        while idx in y_indices:
+            idx += 1
+        color = MARKER_COLORS[(idx - 1) % len(MARKER_COLORS)]
+        pos_y = _calculate_marker_position(cx, cy, 'y', idx, owner._markers, rect)
+        my = MarkerLine(owner, axis='y', index=idx, name=f"Y{idx}", pos=pos_y, angle=0, color=color)
+        target_item.addItem(my, ignoreBounds=True)
+        owner._markers.append(my)
+        return [my]
+
+    return []
+
+
+def detect_laser_spot(image: np.ndarray, window_radius: int = 25) -> Optional[tuple[float, float]]:
+    """
+    Detect the center of a bright Gaussian-like laser spot in a 2D image array with subpixel precision.
+    Returns (x, y) coordinates in image pixel space, or None if no distinct spot is found.
+    """
+    if image is None or image.size == 0:
+        return None
+
+    data = np.asarray(image, dtype=float)
+    if data.ndim != 2:
+        return None
+
+    min_val, max_val = float(np.min(data)), float(np.max(data))
+    if max_val - min_val < 1e-4:
+        return None
+
+    try:
+        from scipy import ndimage, optimize
+        has_scipy = True
+    except ImportError:
+        has_scipy = False
+
+    if has_scipy:
+        smoothed = ndimage.gaussian_filter(data, sigma=2.0)
+    else:
+        smoothed = data
+
+    x_peak, y_peak = np.unravel_index(np.argmax(smoothed), smoothed.shape)
+
+    w, h = data.shape
+    x0 = max(0, x_peak - window_radius)
+    x1 = min(w, x_peak + window_radius + 1)
+    y0 = max(0, y_peak - window_radius)
+    y1 = min(h, y_peak + window_radius + 1)
+
+    roi = data[x0:x1, y0:y1]
+    bg = float(np.percentile(roi, 15))
+    peak = float(np.max(roi))
+    if peak <= bg + 1e-4:
+        return float(x_peak), float(y_peak)
+
+    threshold = bg + 0.25 * (peak - bg)
+    sub = np.maximum(0.0, roi - threshold)
+
+    def fit_marginal(marginal):
+        coords = np.arange(len(marginal))
+        total = np.sum(marginal)
+        if total <= 0:
+            return len(marginal) / 2.0
+        com = float(np.sum(coords * marginal) / total)
+        if has_scipy:
+            try:
+                p0 = [float(np.max(marginal)), com, max(2.0, len(marginal) / 8.0)]
+                def gauss(p, x):
+                    return p[0] * np.exp(-((x - p[1]) ** 2) / (2.0 * max(abs(p[2]), 0.5) ** 2))
+                res, _ = optimize.leastsq(lambda p: gauss(p, coords) - marginal, p0, maxfev=60)
+                if 0 <= res[1] < len(marginal):
+                    return float(res[1])
+            except Exception:
+                pass
+        return com
+
+    dx = fit_marginal(np.sum(sub, axis=1))
+    dy = fit_marginal(np.sum(sub, axis=0))
+    return float(x0 + dx), float(y0 + dy)
+
 
 class PlotWidget(QWidget):
     """Widget for displaying 1D plots using PyQtGraph."""
@@ -107,6 +373,10 @@ class PlotWidget(QWidget):
         if clear:
             self.pw.clear()
             self._curve = None
+            self._plot_item.addItem(self.vLine, ignoreBounds=True)
+            self._plot_item.addItem(self.hLine, ignoreBounds=True)
+            for m in self._markers:
+                self._plot_item.addItem(m, ignoreBounds=True)
 
         pen = pg.mkPen(color='#00ffcc', width=2)
         self._curve = self.pw.plot(x_data, y_data, pen=pen, name=label)
@@ -124,6 +394,11 @@ class PlotWidget(QWidget):
     def plot_multiple(self, data_series: list):
         """Plot multiple data series."""
         self.pw.clear()
+        self._curve = None
+        self._plot_item.addItem(self.vLine, ignoreBounds=True)
+        self._plot_item.addItem(self.hLine, ignoreBounds=True)
+        for m in self._markers:
+            self._plot_item.addItem(m, ignoreBounds=True)
         colors = ['#00ffcc', '#ff00ff', '#ffff00', '#00ffff', '#ffffff']
         for i, (x_data, y_data, label) in enumerate(data_series):
             color = colors[i % len(colors)]
@@ -139,7 +414,7 @@ class PlotWidget(QWidget):
         self._plot_item.setLabel('left', ylabel)
 
     def clear(self):
-        """Clear the plot."""
+        """Clear the plot data (preserves markers)."""
         self.pw.clear()
         self._curve = None
         self._plot_item.setLabel('bottom', self._xlabel)
@@ -150,25 +425,19 @@ class PlotWidget(QWidget):
             self._plot_item.addItem(m, ignoreBounds=True)
 
     def add_marker(self, type: str):
-        """Add a movable marker to the plot."""
-        self.remove_markers()
-        vb = self._plot_item.vb
-        rect = vb.viewRect()
-        cx, cy = rect.center().x(), rect.center().y()
-        pen = pg.mkPen(color=(255, 160, 0, 204), width=2, style=Qt.PenStyle.DotLine)
-        if 'x' in type.lower():
-            m = pg.InfiniteLine(pos=cx, angle=90, movable=True, pen=pen)
-            self._plot_item.addItem(m, ignoreBounds=True)
-            self._markers.append(m)
-        if 'y' in type.lower():
-            m = pg.InfiniteLine(pos=cy, angle=0, movable=True, pen=pen)
-            self._plot_item.addItem(m, ignoreBounds=True)
-            self._markers.append(m)
+        """Add one or more movable markers to the plot."""
+        return _add_marker_to_target(self, self._plot_item, self._plot_item.vb, type)
+
+    def remove_marker(self, marker):
+        """Remove a single marker."""
+        if marker in self._markers:
+            self._markers.remove(marker)
+        self._plot_item.removeItem(marker)
 
     def remove_markers(self):
         """Remove all active markers."""
-        for m in self._markers:
-            self.pw.removeItem(m)
+        for m in list(self._markers):
+            self._plot_item.removeItem(m)
         self._markers = []
 
     def enterEvent(self, event):
@@ -372,37 +641,75 @@ class ImagePlotWidget(QWidget):
             logger.warning(f"Colormap {colormap} not found in PyQtGraph PREDEFINED_GRADIENTS")
 
     def clear(self):
-        """Clear the image."""
+        """Clear the image and markers."""
         self.imv.clear()
         self._first_frame = True
-        self._markers = []
+        self.remove_markers()
 
     def add_marker(self, type: str):
-        """Add a movable marker to the plot."""
-        self.remove_markers()
-        vb = self.imv.getView()
-        rect = vb.viewRect()
-        cx, cy = rect.center().x(), rect.center().y()
-        pen = pg.mkPen(color=(255, 160, 0, 204), width=2, style=Qt.PenStyle.DotLine)
-        if 'x' in type.lower():
-            m = pg.InfiniteLine(pos=cx, angle=90, movable=True, pen=pen)
-            vb.addItem(m, ignoreBounds=True)
-            self._markers.append(m)
-        if 'y' in type.lower():
-            m = pg.InfiniteLine(pos=cy, angle=0, movable=True, pen=pen)
-            vb.addItem(m, ignoreBounds=True)
-            self._markers.append(m)
+        """Add one or more movable markers to the image view."""
+        return _add_marker_to_target(self, self.imv.getView(), self.imv.getView().vb, type)
+
+    def remove_marker(self, marker):
+        """Remove a single marker."""
+        if marker in self._markers:
+            self._markers.remove(marker)
+        self.imv.getView().removeItem(marker)
 
     def remove_markers(self):
         """Remove all active markers."""
-        vb = self.imv.getView()
-        for m in self._markers:
-            vb.removeItem(m)
+        for m in list(self._markers):
+            self.imv.getView().removeItem(m)
         self._markers = []
 
     def auto_scale_all(self):
         """Auto-scale only intensity levels (brightness/contrast), preserving zoom."""
         self.imv.autoLevels()
+
+    def detect_and_mark_laser(self, name_prefix: str = "Laser") -> Optional[tuple[float, float]]:
+        """
+        Detect a bright Gaussian-like laser spot in the current image,
+        and place (or update) crosshair markers at the detected center.
+        Returns (x, y) coordinates in view coordinates if detected, or None.
+        """
+        if self.imv.image is None or self.imv.image.size == 0:
+            return None
+
+        detected = detect_laser_spot(self.imv.image)
+        if detected is None:
+            return None
+
+        px, py = detected
+        # Map pixel coordinates to view coordinates (handles extent scaling if present)
+        item = self.imv.getImageItem()
+        pt = item.mapToParent(pg.QtCore.QPointF(px, py)) if hasattr(item, 'mapToParent') else pg.QtCore.QPointF(px, py)
+        view_x, view_y = float(pt.x()), float(pt.y())
+
+        laser_color = (255, 60, 60, 230)  # Distinct bright Laser Red
+        name_x = f"{name_prefix}-X"
+        name_y = f"{name_prefix}-Y"
+
+        # Check if existing laser markers are present
+        existing_lx = next((m for m in self._markers if getattr(m, 'marker_name', None) == name_x), None)
+        existing_ly = next((m for m in self._markers if getattr(m, 'marker_name', None) == name_y), None)
+
+        if existing_lx is not None and existing_ly is not None:
+            existing_lx.setPos(view_x)
+            existing_ly.setPos(view_y)
+        else:
+            # If only one exists, clean it up first
+            if existing_lx is not None:
+                self.remove_marker(existing_lx)
+            if existing_ly is not None:
+                self.remove_marker(existing_ly)
+
+            mx = MarkerLine(self, axis='x', index=99, name=name_x, pos=view_x, angle=90, color=laser_color)
+            my = MarkerLine(self, axis='y', index=99, name=name_y, pos=view_y, angle=0, color=laser_color)
+            self.imv.getView().addItem(mx, ignoreBounds=True)
+            self.imv.getView().addItem(my, ignoreBounds=True)
+            self._markers.extend([mx, my])
+
+        return view_x, view_y
 
 
 class CoordinateWidget(QFrame):

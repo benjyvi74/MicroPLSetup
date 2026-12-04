@@ -136,9 +136,9 @@ class PowerSeeker(QThread):
 class PolarizerSettingsDialog(QDialog):
     """Dialog for polarizer motor parameters."""
 
-    def __init__(self, parent=None, current_params=None):
+    def __init__(self, parent=None, current_params=None, title: str = "Polarizer Parameters"):
         super().__init__(parent)
-        self.setWindowTitle("Polarizer Parameters")
+        self.setWindowTitle(title)
         self.setModal(True)
         
         self.params = current_params or {
@@ -191,15 +191,18 @@ class PolarizerSettingsDialog(QDialog):
         }
 
 
-class PolarizerPanel(QWidget):
+class RotationStagePanel(QWidget):
     """
-    Dedicated control panel for the polarizer motor.
-    Provides angle control and iterative power-seeking automation.
+    Control panel for a KDC101 rotation stage accessory.
+    Provides angle control, homing, stepping, and optional power-seeking automation.
     """
     sig_status_changed = pyqtSignal(str)
     
-    def __init__(self):
+    def __init__(self, accessory_id: str = 'polarizer', display_name: str = 'Polarizer', show_power_seek: bool = False):
         super().__init__()
+        self.accessory_id = accessory_id
+        self.display_name = display_name
+        self._show_power_seek = show_power_seek
         self.hw = HardwareManager()
         self.setMinimumWidth(340)
         self._params = {
@@ -210,8 +213,8 @@ class PolarizerPanel(QWidget):
         
         # Connect to Hardware Service signals
         service = self.hw.service
-        service.polarizer_pos_changed.connect(self._on_pos_changed)
-        service.polarizer_status_changed.connect(self._on_status_changed)
+        getattr(service, f"{self.accessory_id}_pos_changed").connect(self._on_pos_changed)
+        getattr(service, f"{self.accessory_id}_status_changed").connect(self._on_status_changed)
         
         # Internal state
         self._was_connected = False
@@ -221,7 +224,11 @@ class PolarizerPanel(QWidget):
         # Initially disable all controls
         self._update_controls_enabled(False)
         
-        logger.info("Polarizer panel initialized (Signal-driven with auto-move)")
+        logger.info(f"{self.display_name} panel initialized (Signal-driven with auto-move)")
+
+    def _get_motor(self) -> Optional[ThorlabsKDC101]:
+        """Return the KDC101 motor instance for this rotation stage."""
+        return cast(Optional[ThorlabsKDC101], self.hw.get_instrument(self.accessory_id))
 
     def _init_ui(self):
         """Initialize the user interface."""
@@ -327,36 +334,37 @@ class PolarizerPanel(QWidget):
         
         group_layout.addLayout(step_row_layout, row, 0, 1, 2)
         
-        row += 1
-        # Separator
-        line_sep = QFrame()
-        line_sep.setFrameShape(QFrame.Shape.HLine)
-        line_sep.setFrameShadow(QFrame.Shadow.Sunken)
-        group_layout.addWidget(line_sep, row, 0, 1, 2)
-        
-        row += 1
-        # 4. Power Target Row
-        p_target_row_layout = QHBoxLayout()
-        p_target_row_layout.addWidget(QLabel("Power Target:"))
-        self.p_target_spin = QDoubleSpinBox()
-        self.p_target_spin.setRange(0, 1000)
-        self.p_target_spin.setDecimals(2)
-        self.p_target_spin.setMinimumWidth(70)
-        p_target_row_layout.addWidget(self.p_target_spin)
-        
-        self.p_unit_combo = QComboBox()
-        self.p_unit_combo.addItems(["nW", "µW", "mW"])
-        self.p_unit_combo.setCurrentText("µW")
-        self.p_unit_combo.setMinimumWidth(55)
-        p_target_row_layout.addWidget(self.p_unit_combo)
-        
-        self.seek_btn = QPushButton("Seek")
-        self.seek_btn.setMinimumWidth(55)
-        self.seek_btn.clicked.connect(self._on_seek_clicked)
-        p_target_row_layout.addWidget(self.seek_btn)
-        p_target_row_layout.addStretch()
-        
-        group_layout.addLayout(p_target_row_layout, row, 0, 1, 2)
+        if self._show_power_seek:
+            row += 1
+            # Separator
+            line_sep = QFrame()
+            line_sep.setFrameShape(QFrame.Shape.HLine)
+            line_sep.setFrameShadow(QFrame.Shadow.Sunken)
+            group_layout.addWidget(line_sep, row, 0, 1, 2)
+            
+            row += 1
+            # 4. Power Target Row
+            p_target_row_layout = QHBoxLayout()
+            p_target_row_layout.addWidget(QLabel("Power Target:"))
+            self.p_target_spin = QDoubleSpinBox()
+            self.p_target_spin.setRange(0, 1000)
+            self.p_target_spin.setDecimals(2)
+            self.p_target_spin.setMinimumWidth(70)
+            p_target_row_layout.addWidget(self.p_target_spin)
+            
+            self.p_unit_combo = QComboBox()
+            self.p_unit_combo.addItems(["nW", "µW", "mW"])
+            self.p_unit_combo.setCurrentText("µW")
+            self.p_unit_combo.setMinimumWidth(55)
+            p_target_row_layout.addWidget(self.p_unit_combo)
+            
+            self.seek_btn = QPushButton("Seek")
+            self.seek_btn.setMinimumWidth(55)
+            self.seek_btn.clicked.connect(self._on_seek_clicked)
+            p_target_row_layout.addWidget(self.seek_btn)
+            p_target_row_layout.addStretch()
+            
+            group_layout.addLayout(p_target_row_layout, row, 0, 1, 2)
  
         row += 1
         # 5. Parameters (Bottom)
@@ -379,9 +387,10 @@ class PolarizerPanel(QWidget):
         self.step_spin.setEnabled(enabled)
         self.step_back_btn.setEnabled(enabled)
         self.step_fwd_btn.setEnabled(enabled)
-        self.p_target_spin.setEnabled(enabled)
-        self.p_unit_combo.setEnabled(enabled)
-        self.seek_btn.setEnabled(enabled)
+        if self._show_power_seek:
+            self.p_target_spin.setEnabled(enabled)
+            self.p_unit_combo.setEnabled(enabled)
+            self.seek_btn.setEnabled(enabled)
         self.param_btn.setEnabled(enabled)
         self.stop_btn.setEnabled(enabled)
         self.home_btn.setEnabled(enabled)
@@ -416,8 +425,8 @@ class PolarizerPanel(QWidget):
                 # We still do these one-off calls on the UI thread for now,
                 # but they only happen once on connection.
                 try:
-                    polarizer = self.hw.polarizer
-                    if polarizer:
+                    motor = self._get_motor()
+                    if motor:
                         self._read_hardware_params()
                         self._was_connected = True
                 except Exception as e:
@@ -432,13 +441,13 @@ class PolarizerPanel(QWidget):
             self._was_connected = False
 
     def _on_connect_clicked(self):
-        """Try to connect to the polarizer."""
-        polarizer = self.hw.polarizer
-        if not polarizer:
+        """Try to connect to the rotation stage."""
+        motor = self._get_motor()
+        if not motor:
             try:
-                polarizer = self.hw.initialize_instrument('polarizer', 'kdc101')
+                motor = cast(Optional[ThorlabsKDC101], self.hw.initialize_instrument(self.accessory_id, 'kdc101'))
             except Exception as e:
-                QMessageBox.critical(self, "Hardware Error", f"Failed to initialize polarizer driver:\n{e}")
+                QMessageBox.critical(self, "Hardware Error", f"Failed to initialize {self.display_name} driver:\n{e}")
                 return
 
         self._connecting = True
@@ -446,10 +455,10 @@ class PolarizerPanel(QWidget):
         QApplication.processEvents()
         def _connect_thread():
             try:
-                polarizer.connect()
-                logger.info("Polarizer connected via panel button")
+                motor.connect()
+                logger.info(f"{self.display_name} connected via panel button")
             except Exception as e:
-                logger.error(f"Failed to connect polarizer: {e}")
+                logger.error(f"Failed to connect {self.display_name}: {e}")
                 # Similar to mono, we let the service handle status reporting
             finally:
                 self._connecting = False
@@ -458,81 +467,81 @@ class PolarizerPanel(QWidget):
 
     def _read_hardware_params(self):
         """Read current parameters from hardware."""
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if polarizer and polarizer.is_connected():
+        motor = self._get_motor()
+        if motor and motor.is_connected():
             try:
-                v_params = polarizer.get_velocity_params()
+                v_params = motor.get_velocity_params()
                 
                 self._params = {
                     'velocity': v_params['max_velocity'],
                     'acceleration': v_params['acceleration'],
-                    'zero_offset': getattr(polarizer, 'zero_offset', 0.0)
+                    'zero_offset': getattr(motor, 'zero_offset', 0.0)
                 }
-                logger.info(f"Polarizer hardware params synchronized: {self._params}")
+                logger.info(f"{self.display_name} hardware params synchronized: {self._params}")
             except Exception as e:
-                logger.error(f"Failed to read polarizer params: {e}")
+                logger.error(f"Failed to read {self.display_name} params: {e}")
                 # Don't overwrite existing params with defaults if we already had something
                 if not hasattr(self, '_params') or self._params is None:
                     self._params = {
                         'velocity': 1.0,
                         'acceleration': 1.0,
-                        'zero_offset': getattr(polarizer, 'zero_offset', 0.0) if polarizer else 0.0
+                        'zero_offset': getattr(motor, 'zero_offset', 0.0) if motor else 0.0
                     }
 
     def _on_parameters_clicked(self):
         """Open settings dialog."""
-        dialog = PolarizerSettingsDialog(self, self._params)
+        dialog = PolarizerSettingsDialog(self, self._params, title=f"{self.display_name} Parameters")
         if dialog.exec():
             new_params = dialog.get_values()
-            polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-            if polarizer:
+            motor = self._get_motor()
+            if motor:
                 try:
-                    polarizer.set_velocity(new_params['velocity'])
-                    polarizer.set_acceleration(new_params['acceleration'])
-                    polarizer.set_zero_offset(new_params['zero_offset'])
+                    motor.set_velocity(new_params['velocity'])
+                    motor.set_acceleration(new_params['acceleration'])
+                    motor.set_zero_offset(new_params['zero_offset'])
                     
                     # Immediately re-read from hardware to verify
                     logger.info("Re-reading parameters from hardware for verification")
                     self._read_hardware_params()
                 except Exception as e:
-                    logger.error(f"Failed to update polarizer parameters: {e}")
+                    logger.error(f"Failed to update {self.display_name} parameters: {e}")
 
     def _on_move_triggered(self):
         """Handle absolute move when input is finished (Enter or focus lost)."""
         val = self.target_spin.value()
         
         # Only move if the device is connected
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if not polarizer or not polarizer.is_connected():
+        motor = self._get_motor()
+        if not motor or not motor.is_connected():
             return
 
         # Only move if the value has changed from our last move command
         if val == self._last_move_val:
             return
 
-        logger.info(f"Target angle changed to {val:.3f}°, triggering move.")
-        if polarizer:
+        logger.info(f"{self.display_name} target angle changed to {val:.3f}°, triggering move.")
+        if motor:
             def _move():
                 try:
-                    polarizer.move_to(val)
+                    motor.move_to(val)
                     self._last_move_val = val
-                    logger.info(f"Polarizer move to {val:.3f}° successful")
+                    logger.info(f"{self.display_name} move to {val:.3f}° successful")
                 except Exception as e:
-                    logger.error(f"Polarizer move failed: {e}")
+                    logger.error(f"{self.display_name} move failed: {e}")
             
             threading.Thread(target=_move, daemon=True).start()
 
     def _on_step_clicked(self, direction: int):
         """Handle relative move."""
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if polarizer:
+        motor = self._get_motor()
+        if motor:
             def _step():
                 try:
                     delta = direction * self.step_spin.value()
-                    polarizer.move_by(delta)
-                    logger.info(f"Polarizer stepping by {delta}")
+                    motor.move_by(delta)
+                    logger.info(f"{self.display_name} stepping by {delta}")
                 except Exception as e:
-                    logger.error(f"Polarizer step failed: {e}")
+                    logger.error(f"{self.display_name} step failed: {e}")
             
             threading.Thread(target=_step, daemon=True).start()
 
@@ -542,18 +551,18 @@ class PolarizerPanel(QWidget):
             self._seeker.stop()
             logger.info("Power seeking aborted")
 
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if polarizer:
+        motor = self._get_motor()
+        if motor:
             try:
-                polarizer.stop()
-                logger.info("Polarizer stopped")
+                motor.stop()
+                logger.info(f"{self.display_name} stopped")
             except Exception as e:
-                logger.error(f"Polarizer stop failed: {e}")
+                logger.error(f"{self.display_name} stop failed: {e}")
 
     def _on_home_clicked(self):
-        """Perform homing on polarizer."""
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if not polarizer or not polarizer.is_connected():
+        """Perform homing on rotation stage."""
+        motor = self._get_motor()
+        if not motor or not motor.is_connected():
             return
 
         self.sig_status_changed.emit("Homing...")
@@ -561,7 +570,7 @@ class PolarizerPanel(QWidget):
         
         def do_home():
             try:
-                polarizer.home()
+                motor.home()
             finally:
                 self.sig_status_changed.emit(self.get_current_status())
                 self.home_btn.setEnabled(True)
@@ -606,13 +615,13 @@ class PolarizerPanel(QWidget):
 
     def update_panel(self):
         """Update UI from hardware state. Called periodically."""
-        polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
-        if polarizer:
-            is_connected = polarizer.is_connected()
+        motor = self._get_motor()
+        if motor:
+            is_connected = motor.is_connected()
             if is_connected and not self._connecting:
                 # Periodic position update if not moving/connecting
                 try:
-                    pos = polarizer.get_position()
+                    pos = motor.get_position()
                     self.pos_label.setText(f"{pos:.3f}")
                 except:
                     pass
@@ -622,11 +631,21 @@ class PolarizerPanel(QWidget):
 
     def get_current_status(self) -> str:
         """Return a string representing the current connection/operational status."""
-        polarizer = self.hw.polarizer
-        if not polarizer or not polarizer.is_connected():
+        motor = self._get_motor()
+        if not motor or not motor.is_connected():
             return "Disconnected"
         if self._connecting:
             return "Connecting"
         if self._seeker and self._seeker.isRunning():
             return "Seeking"
         return "Connected"
+
+
+class PolarizerPanel(RotationStagePanel):
+    """
+    Dedicated control panel for the polarizer motor.
+    Provides angle control and iterative power-seeking automation.
+    """
+
+    def __init__(self):
+        super().__init__(accessory_id='polarizer', display_name='Polarizer', show_power_seek=True)

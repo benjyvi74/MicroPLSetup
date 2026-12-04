@@ -21,6 +21,10 @@ class HardwareWorker(QObject):
     # Signals for state changes
     polarizer_pos_changed = pyqtSignal(float)
     polarizer_status_changed = pyqtSignal(bool, bool)  # is_connected, is_moving
+    hwp1_pos_changed = pyqtSignal(float)
+    hwp1_status_changed = pyqtSignal(bool, bool)       # is_connected, is_moving
+    hwp2_pos_changed = pyqtSignal(float)
+    hwp2_status_changed = pyqtSignal(bool, bool)       # is_connected, is_moving
     shutter_changed = pyqtSignal(bool)
     shutter_status_changed = pyqtSignal(bool) # is_connected
     
@@ -46,6 +50,8 @@ class HardwareWorker(QObject):
         self._running = True
         
         self._last_polarizer_pos = None
+        self._last_hwp1_pos = None
+        self._last_hwp2_pos = None
         self._last_shutter_open = None
         self._last_stage_x_pos = None
         self._last_stage_y_pos = None
@@ -62,6 +68,7 @@ class HardwareWorker(QObject):
         while self._running:
             try:
                 self._poll_polarizer()
+                self._poll_hwp()
                 self._poll_shutter()  # Dedicated shutter polling
                 self._poll_stage()
                 self._poll_pm()
@@ -140,6 +147,19 @@ class HardwareWorker(QObject):
             self.hw.stage_y, 
             self.stage_y_pos_changed, self.stage_y_status_changed,
             '_last_stage_y_pos'
+        )
+
+    def _poll_hwp(self):
+        """Poll the HWP1 and HWP2 rotation stages."""
+        self._poll_generic_motor(
+            self.hw.hwp1,
+            self.hwp1_pos_changed, self.hwp1_status_changed,
+            '_last_hwp1_pos'
+        )
+        self._poll_generic_motor(
+            self.hw.hwp2,
+            self.hwp2_pos_changed, self.hwp2_status_changed,
+            '_last_hwp2_pos'
         )
 
     def _poll_generic_motor(self, motor, signal_pos, signal_status, last_pos_attr):
@@ -370,6 +390,10 @@ class HardwareService(QObject):
         # --- Proxy signals: Hardware ---
         self.polarizer_pos_changed = self.hw_worker.polarizer_pos_changed
         self.polarizer_status_changed = self.hw_worker.polarizer_status_changed
+        self.hwp1_pos_changed = self.hw_worker.hwp1_pos_changed
+        self.hwp1_status_changed = self.hw_worker.hwp1_status_changed
+        self.hwp2_pos_changed = self.hw_worker.hwp2_pos_changed
+        self.hwp2_status_changed = self.hw_worker.hwp2_status_changed
         self.shutter_changed = self.hw_worker.shutter_changed
         self.shutter_status_changed = self.hw_worker.shutter_status_changed
         

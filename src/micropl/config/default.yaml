@@ -148,6 +148,28 @@ hardware:
       acceleration: 25.0
       zero_offset: 0.0
 
+    - id: "hwp1"
+      name: "Half-Wave Plate 1"
+      driver: "kdc101"
+      enabled: true
+      serial_number: "27273101"
+      kinesis_path: 'C:\Program Files\Thorlabs\Kinesis'
+      scale: "PRM1-Z8"  # Correct scaling for PRM1 series rotation stages (1919.64 counts/deg)
+      velocity: 25.0
+      acceleration: 25.0
+      zero_offset: 0.0
+
+    - id: "hwp2"
+      name: "Half-Wave Plate 2"
+      driver: "kdc101"
+      enabled: true
+      serial_number: "27273102"
+      kinesis_path: 'C:\Program Files\Thorlabs\Kinesis'
+      scale: "PRM1-Z8"  # Correct scaling for PRM1 series rotation stages (1919.64 counts/deg)
+      velocity: 25.0
+      acceleration: 25.0
+      zero_offset: 0.0
+
     - id: "stage_x"
       name: "Stage X"
       driver: "kdc101"
@@ -182,7 +204,7 @@ hardware:
   # ----------------------------------------------------------------------------
   ui:
     # Sidebar panel ordering
-    panel_order: ["mono", "polarizer", "shutter", "pm100", "stage"]
+    panel_order: ["mono", "polarizer", "hwp1", "hwp2", "shutter", "pm100", "stage"]
 
 # ------------------------------------------------------------------------------
 # Acquisition & Paths

@@ -71,10 +71,10 @@ if typing.TYPE_CHECKING:
         QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
         QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
         QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-        QSizePolicy, QScrollArea, QToolButton
+        QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
     )
     from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication
-    from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon
+    from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
     PYSIDE = False
     PYQT = True
 else:
@@ -89,10 +89,10 @@ else:
             QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
             QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
             QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-            QSizePolicy, QScrollArea, QToolButton
+            QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
         )
         from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication
-        from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon
+        from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
         PYSIDE = False
         PYQT = True
     except ImportError:
@@ -106,10 +106,10 @@ else:
                 QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
                 QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
                 QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-                QSizePolicy, QScrollArea, QToolButton
+                QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
             )
             from PySide6.QtCore import QTimer, QThread, QObject, Signal as pyqtSignal, Slot as pyqtSlot, Qt, QSize, QCoreApplication
-            from PySide6.QtGui import QAction, QImage, QPixmap, QIcon
+            from PySide6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
             PYSIDE = True
             PYQT = False
         except ImportError:
