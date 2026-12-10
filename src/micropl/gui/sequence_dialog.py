@@ -503,10 +503,10 @@ class PolarizationSeriesSummaryDialog(QDialog):
             d = abs(a2 - a1)
             if d == 0:
                 return 0.0
-            d_crit = (v_c ** 2) / a
+            d_crit = float(v_c ** 2) / float(a)
             if d < d_crit:
-                return 2.0 * (d / a) ** 0.5
-            return (d / v_c) + (v_c / a)
+                return float(2.0 * (d / a) ** 0.5)
+            return float((d / v_c) + (v_c / a))
 
         total_s = 0.0
         for target_angle in self.angles:

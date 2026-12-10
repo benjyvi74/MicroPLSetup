@@ -233,6 +233,10 @@ class SetupTab(QWidget):
     # Populate from config
     # -----------------------------------------------------------------------
 
+    def refresh_from_config(self) -> None:
+        """Public helper to reload SetupTab controls from ``self.hw.config``."""
+        self._populate_from_config()
+
     def _populate_from_config(self):
         hw_cfg = self.hw.config.get('hardware', {})
 

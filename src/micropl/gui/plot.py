@@ -20,6 +20,36 @@ pg.setConfigOption('background', 'k')  # Black background
 pg.setConfigOption('foreground', 'w')  # White axes/labels
 pg.setConfigOption('antialias', False) # Performance choice: False is much faster for dynamic data
 
+
+def _unregister_viewbox(vb) -> None:
+    """Safely unregister and close a PyQtGraph ViewBox before Qt C++ deletion."""
+    if vb is None:
+        return
+    try:
+        if vb in pg.ViewBox.AllViews:
+            vb.close()
+    except Exception:
+        pass
+
+
+def _cleanup_plot_host(host) -> None:
+    """Release PyQtGraph PlotWidget/ViewBox resources cleanly on close."""
+    if getattr(host, '_cleaned_up', False):
+        return
+    host._cleaned_up = True
+    plot_item = getattr(host, '_plot_item', None)
+    if plot_item is not None:
+        try:
+            _unregister_viewbox(plot_item.getViewBox())
+        except Exception:
+            pass
+    pw = getattr(host, 'pw', None)
+    if pw is not None:
+        try:
+            pw.close()
+        except Exception:
+            pass
+
 MARKER_COLORS = [
     (255, 165, 0, 220),    # Orange
     (0, 220, 255, 220),    # Cyan
@@ -518,6 +548,14 @@ class PlotWidget(QWidget):
         """Disable auto-scaling on both axes."""
         self._plot_item.disableAutoRange()
 
+    def cleanup(self):
+        """Release PyQtGraph PlotWidget and ViewBox references cleanly."""
+        _cleanup_plot_host(self)
+
+    def closeEvent(self, event):
+        self.cleanup()
+        super().closeEvent(event)
+
 
 class ImagePlotWidget(QWidget):
     """Widget for displaying 2D image data using PyQtGraph."""
@@ -531,6 +569,7 @@ class ImagePlotWidget(QWidget):
         self._last_data_range = None
         self._markers = [] # List of active marker items
         self._mouse_inside = False
+        self._current_colormap = "grey"
         self._init_ui()
         
         # Mouse event proxy for coordinate tracking
@@ -638,7 +677,8 @@ class ImagePlotWidget(QWidget):
         """Set colormap for image display."""
         try:
             self.imv.setPredefinedGradient(colormap)
-        except:
+            self._current_colormap = colormap
+        except Exception:
             logger.warning(f"Colormap {colormap} not found in PyQtGraph PREDEFINED_GRADIENTS")
 
     def clear(self):
@@ -711,6 +751,40 @@ class ImagePlotWidget(QWidget):
             self._markers.extend([mx, my])
 
         return view_x, view_y
+
+    def cleanup(self):
+        """Release PyQtGraph ImageView, Histogram ViewBox, and signal proxy cleanly."""
+        if getattr(self, '_cleaned_up', False):
+            return
+        self._cleaned_up = True
+        if getattr(self, 'proxy', None) is not None:
+            try:
+                self.proxy.disconnect()
+            except Exception:
+                pass
+        imv = getattr(self, 'imv', None)
+        if imv is not None:
+            try:
+                hist = imv.getHistogramWidget()
+                if hist is not None:
+                    _unregister_viewbox(getattr(hist, 'vb', None))
+            except Exception:
+                pass
+            try:
+                view = imv.getView()
+                if view is not None:
+                    _unregister_viewbox(view.getViewBox())
+                    view.close()
+            except Exception:
+                pass
+            try:
+                imv.close()
+            except Exception:
+                pass
+
+    def closeEvent(self, event):
+        self.cleanup()
+        super().closeEvent(event)
 
 
 class CoordinateWidget(QFrame):
@@ -1041,3 +1115,11 @@ class SpatialMapWidget(QWidget):
         self.colorbar.setVisible(False)
         self._points_data = []
         self._selected_index = -1
+
+    def cleanup(self):
+        """Release PyQtGraph PlotWidget and ViewBox references cleanly."""
+        _cleanup_plot_host(self)
+
+    def closeEvent(self, event):
+        self.cleanup()
+        super().closeEvent(event)

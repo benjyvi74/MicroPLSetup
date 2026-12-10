@@ -38,14 +38,14 @@ class SpectrometerCalibration:
         self.center_pixel = 0.0
 
     def update_params(self, center_wavelength: float, grating_g_mm: float, 
-                      center_pixel: float, order: int = 1):
+                      center_pixel: float, order: int = 1) -> None:
         """Update the physical state based on current monochromator/camera settings."""
         self.center_wavelength = center_wavelength
         self.grating_g_mm = grating_g_mm
         self.order = order
         self.center_pixel = center_pixel
 
-    def update_pixel_stride(self, pixel_stride_um: float):
+    def update_pixel_stride(self, pixel_stride_um: float) -> None:
         """Update the pixel stride (magnitude and sign)."""
         self.pixel_stride = pixel_stride_um * 1e-3
         logger.info(f"Calibration: Pixel stride updated to {pixel_stride_um} um")
@@ -68,7 +68,7 @@ class SpectrometerCalibration:
             return float('inf')
         delta = np.deg2rad(deviation_deg / 2.0)
         # Using the researcher's specific FHR640 model: (2*cos(delta)^2)/(k*G)
-        return (2.0 * np.cos(delta)**2) / (order * grating_g_mm) * 1e6
+        return float((2.0 * np.cos(delta)**2) / (order * grating_g_mm) * 1e6)
 
     def get_wavelength_axis(self, num_pixels: int, roi_offset: int = 0, hbin: int = 1) -> np.ndarray:
         """
@@ -118,7 +118,7 @@ class SpectrometerCalibration:
 
         # Final wavelength lambda = (sin(beta + delta_psi) + sin(alpha)) / (k * G)
         # Convert result (mm) to nm by multiplying 1e6
-        wavelengths = (np.sin(beta + delta_psi) + np.sin(alpha)) / (self.order * self.grating_g_mm) * 1e6
+        wavelengths: np.ndarray = (np.sin(beta + delta_psi) + np.sin(alpha)) / (self.order * self.grating_g_mm) * 1e6
         
         return wavelengths
 
@@ -129,12 +129,12 @@ class PolarizerCalibration:
     Maps target power levels to polarizer angles.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.points: List[Dict[str, Any]] = []  # List of {'power': float, 'unit': str, 'angle': float}
         self._interp_x: Optional[np.ndarray] = None
         self._interp_y: Optional[np.ndarray] = None
 
-    def add_point(self, power: float, unit: str, angle: float):
+    def add_point(self, power: float, unit: str, angle: float) -> None:
         """Add or update a calibration point."""
         # Convert to Watts for internal consistency if needed, but keeping original for UI
         self.points.append({
@@ -144,13 +144,13 @@ class PolarizerCalibration:
         })
         self._update_interpolation()
 
-    def clear(self):
+    def clear(self) -> None:
         """Clear all calibration points."""
         self.points = []
         self._interp_x = None
         self._interp_y = None
 
-    def _update_interpolation(self):
+    def _update_interpolation(self) -> None:
         """Prepare interpolation arrays (Power in Watts vs Angle)."""
         if len(self.points) == 0:
             self._interp_x = None
@@ -188,14 +188,14 @@ class PolarizerCalibration:
             
         return float(np.interp(power_w, self._interp_x, self._interp_y))
 
-    def save(self, filepath: str):
+    def save(self, filepath: str) -> None:
         """Save calibration to a JSON file."""
         import json
         with open(filepath, 'w') as f:
             json.dump(self.points, f, indent=4)
         logger.info(f"Polarizer calibration saved to {filepath}")
 
-    def load(self, filepath: str):
+    def load(self, filepath: str) -> None:
         """Load calibration from a JSON file."""
         import json
         try:

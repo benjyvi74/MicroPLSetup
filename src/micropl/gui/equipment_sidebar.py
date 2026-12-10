@@ -4,7 +4,7 @@ EquipmentSidebar — a container for all hardware control panels.
 
 import logging
 from functools import partial
-from typing import Dict, Any, List
+from typing import Any, Callable, Dict, List
 
 from ..qt import (
     QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame, 
@@ -202,7 +202,7 @@ class EquipmentSidebar(QWidget):
         
         # Registry of available panel classes by ID
         # 'mono' is a special ID mapping to the active spectrometer
-        self._panels = {
+        self._panels: Dict[str, Callable[[], QWidget]] = {
             'mono': MonochromatorPanel,
             'pm100': PowerMeterPanel,
             'polarizer': PolarizerPanel,
@@ -353,3 +353,27 @@ class EquipmentSidebar(QWidget):
         ui_cfg['panel_order'] = final_order
         
         logger.info(f"Equipment panel order updated in memory: {final_order}")
+
+    def export_state(self) -> Dict[str, Any]:
+        """Export sidebar collapsed state and individual panel UI preferences."""
+        collapsed = {w.acc_id: w._is_collapsed for w in self._wrappers if w.acc_id}
+        panels: Dict[str, Any] = {}
+        for w in self._wrappers:
+            if w.acc_id and hasattr(w.content_widget, "export_state"):
+                panels[w.acc_id] = w.content_widget.export_state()
+        return {
+            "collapsed": collapsed,
+            "panels": panels,
+        }
+
+    def import_state(self, state: Dict[str, Any]) -> None:
+        """Restore sidebar panel collapsed state and panel UI preferences."""
+        collapsed = state.get("collapsed", {})
+        panels = state.get("panels", {})
+        for w in self._wrappers:
+            if w.acc_id in collapsed:
+                want_collapsed = bool(collapsed[w.acc_id])
+                if w._is_collapsed != want_collapsed:
+                    w.toggle()
+            if w.acc_id in panels and hasattr(w.content_widget, "import_state"):
+                w.content_widget.import_state(panels[w.acc_id])

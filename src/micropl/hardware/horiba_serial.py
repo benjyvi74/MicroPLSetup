@@ -2,15 +2,15 @@
 Horiba Monochromator driver using native RS-232 serial protocol (FHR640).
 """
 
+import importlib
 import logging
 import time
 import threading
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional, Tuple, Union
 
 serial: Any
 try:
-    import serial as _serial  # type: ignore[import-untyped]
-    serial = _serial
+    serial = importlib.import_module("serial")
 except ImportError:
     serial = None
 
@@ -35,7 +35,7 @@ class HoribaSerialMonochromator(Spectrometer):
         self._center_wavelength: float = float(self.config.get('center_wavelength', 500))
         # Based on user feedback: 500 steps / mm
         # 500 steps / 1000 um = 0.5 steps / um
-        self.steps_per_um: float = float(self.config.get('steps_per_um', 0.5))
+        self.slit_steps_per_um: float = self._parse_slit_steps_per_um(0.5)
         
         self._serial: Any = None
         self._grating_idx: int = int(self.config.get('grating_idx', 1))
@@ -266,7 +266,7 @@ class HoribaSerialMonochromator(Spectrometer):
             logger.debug(f"Unexpected status char from E check: {status}")
             return False
 
-    def wait_until_ready(self, timeout: float = 30.0):
+    def wait_until_ready(self, timeout: float = 30.0) -> None:
         """Poll until the device is no longer busy."""
         start_time = time.time()
         while self.is_busy():
@@ -464,18 +464,26 @@ class HoribaSerialMonochromator(Spectrometer):
         # Optional: wait for accessory to reach position
         # self.wait_acc_ready()
 
-    def set_slit_width(self, width_um: float, slit_id: int = 0) -> None:
+    @staticmethod
+    def _resolve_slit_id(slit_id: Union[int, str]) -> int:
+        if isinstance(slit_id, str):
+            norm = slit_id.strip().lower()
+            return 2 if "exit" in norm or norm == "2" else 0
+        return slit_id
+
+    def set_slit_width(self, width_um: float, slit_id: Union[int, str] = 0) -> None:
         """
         Set slit width in micrometers.
-        slit_id: 0 = Front Entrance, 2 = Front Exit (standard)
+        slit_id: 0 / 'entrance' = Front Entrance, 2 / 'exit' = Front Exit (standard)
         Command: k0,[slit_id],[steps]<CR> 
         """
-        target_steps = int(width_um * self.steps_per_um)
+        slit_num = self._resolve_slit_id(slit_id)
+        target_steps = int(width_um * self.slit_steps_per_um)
         
         with self._lock:
             # Read current position first to calculate relative move
             try:
-                current_steps_str = self._send_command(f"j0,{slit_id}")
+                current_steps_str = self._send_command(f"j0,{slit_num}")
                 current_steps = int(current_steps_str)
             except Exception as e:
                 logger.warning(f"Could not read current slit position: {e}. Falling back to 0 (Dangerous).")
@@ -484,34 +492,35 @@ class HoribaSerialMonochromator(Spectrometer):
             delta_steps = target_steps - current_steps
             
             if delta_steps == 0:
-                logger.debug(f"Slit {slit_id} already at {width_um} um")
+                logger.debug(f"Slit {slit_num} already at {width_um} um")
                 return
 
-            logger.info(f"Horiba: Moving slit {slit_id} from {current_steps} to {target_steps} steps (Delta: {delta_steps})")
+            logger.info(f"Horiba: Moving slit {slit_num} from {current_steps} to {target_steps} steps (Delta: {delta_steps})")
             
             # Slit Move Relative is 'k'. 
             # Manual says positive = wider, negative = narrower.
-            cmd = f"k0,{slit_id},{delta_steps}"
+            cmd = f"k0,{slit_num},{delta_steps}"
             self._send_command(cmd)
         
         # Moves are fast but we should wait for idle outside the lock
         time.sleep(0.1)
         self.wait_until_ready()
 
-    def get_slit_width(self, slit_id: int = 0) -> float:
+    def get_slit_width(self, slit_id: Union[int, str] = 0) -> float:
         """
         Read slit width in micrometers.
         Command: j0,[slit_id]<CR>
         """
+        slit_num = self._resolve_slit_id(slit_id)
         # Command 'j' is SLIT READ POSITION
-        resp = self._send_command(f"j0,{slit_id}")
+        resp = self._send_command(f"j0,{slit_num}")
         try:
             steps = int(resp)
-            return steps / self.steps_per_um
+            return steps / self.slit_steps_per_um
         except ValueError:
             return 0.0
 
-    def acquire_spectrum(self) -> tuple:
+    def acquire_spectrum(self) -> Tuple[Any, ...]:
         raise NotImplementedError("Use AndorCamera for acquisition. Horiba is for wavelength control.")
 
     def get_info(self) -> Dict[str, Any]:

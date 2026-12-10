@@ -38,9 +38,10 @@ import numpy as np
 
 usb: Any
 try:
-    import usb as _usb  # type: ignore[import-untyped]
-    import usb.core  # type: ignore[import-untyped]
-    import usb.util  # type: ignore[import-untyped]
+    import usb as _usb
+    import usb.core as _usb_core
+    import usb.util as _usb_util
+    _ = (_usb_core, _usb_util)
     usb = _usb
     _USB_AVAILABLE = True
 except ImportError:
@@ -49,7 +50,7 @@ except ImportError:
 
 libusb_package: Any
 try:
-    import libusb_package as _libusb_pkg  # type: ignore[import-not-found]
+    import libusb_package as _libusb_pkg
     libusb_package = _libusb_pkg
     _LIBUSB_PKG_AVAILABLE = True
 except ImportError:
@@ -125,12 +126,13 @@ class HoribaUSBMonochromator(Spectrometer):
         pid               : int   — USB Product ID (default 0x0101).
         init_timeout_s    : float — Homing timeout in seconds (default 120.0).
         poll_interval_ms  : float — Busy polling interval in ms (default 100.0).
-        force_init        : bool  — Send INITIALIZE command on connect (default False).
+        force_init        : bool  — Always send INITIALIZE command on connect (default False).
+        auto_init         : bool  — Send INITIALIZE if uninitialized and idle on connect (default True).
         center_wavelength : float — Fallback cached wavelength in nm (default 920.0).
         grating_idx       : int   — Fallback grating index (default 0).
         gratings          : list  — Grating densities in l/mm, e.g. [600, 1200, 1200].
         scale_by_grating  : bool  — Scale firmware 1200 l/mm positions by density/1200 (default True).
-        slit_step_um      : float — Micrometers per motor step for slits (default 7.0 for 7 mm slits).
+        slit_steps_per_um : float — Motor steps per micrometer for slits (default 0.5 for 2 mm slits, i.e. 2.0 µm/step).
     """
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -140,11 +142,12 @@ class HoribaUSBMonochromator(Spectrometer):
         self._init_timeout = float(self.config.get("init_timeout_s", 120.0))
         self._poll_interval = float(self.config.get("poll_interval_ms", 100.0)) / 1000.0
         self._force_init = bool(self.config.get("force_init", False))
+        self._auto_init = bool(self.config.get("auto_init", True))
         self._center_wavelength = float(self.config.get("center_wavelength", 920.0))
         self._grating_idx = int(self.config.get("grating_idx", 0))
         self.grating_densities: list[int] = [int(g) for g in self.config.get("gratings", [600, 1200, 1200])]
         self._scale_by_grating = bool(self.config.get("scale_by_grating", True))
-        self._slit_step_um = float(self.config.get("slit_step_um", 7.0))
+        self.slit_steps_per_um: float = self._parse_slit_steps_per_um(0.5)
 
         self._dev: Any = None
         self._fw_version: str = ""
@@ -333,6 +336,15 @@ class HoribaUSBMonochromator(Spectrometer):
             if self._force_init:
                 logger.info("iHR320 (USB): Sending INITIALIZE (homing motors)...")
                 self._write_reg(REG_INITIALIZE, b"", wval=0)
+            elif self._auto_init:
+                init_status = self._read_reg_u32(REG_INIT_STATUS)
+                busy = self._read_reg_i32(REG_IS_BUSY)
+                if init_status != 0 and busy == 0:
+                    logger.info(
+                        f"iHR320 (USB): Device not yet initialized (status=0x{init_status:02X}); "
+                        "sending INITIALIZE (homing motors)..."
+                    )
+                    self._write_reg(REG_INITIALIZE, b"", wval=0)
 
             self._wait_for_init()
             self._connected = True
@@ -516,7 +528,7 @@ class HoribaUSBMonochromator(Spectrometer):
         try:
             with self._lock:
                 steps = self._read_reg_i32(REG_READ_SLIT, wval=resolved_id)
-            return float(steps) * self._slit_step_um
+            return float(steps) / self.slit_steps_per_um
         except Exception as exc:
             logger.debug(f"iHR320 (USB): Could not read slit {resolved_id}: {exc}")
             return 0.0
@@ -525,7 +537,7 @@ class HoribaUSBMonochromator(Spectrometer):
         if not self.is_connected():
             raise RuntimeError("iHR320 (USB): Device not connected.")
         resolved_id = _normalize_slit_id(slit_id)
-        steps = round(width_um / self._slit_step_um)
+        steps = round(width_um * self.slit_steps_per_um)
         logger.info(
             f"iHR320 (USB): Setting slit {resolved_id} to {width_um:.1f} µm ({steps} steps)"
         )

@@ -2,7 +2,7 @@
 Factory for dynamic driver creation.
 """
 
-from typing import Dict, Any, Type, Optional
+from typing import Dict, Any, List, Type, Optional
 import logging
 
 from .base import Instrument
@@ -65,6 +65,6 @@ def register_driver(name: str, driver_class: Type[Instrument]) -> None:
     logger.info(f"Registered driver: {name}")
 
 
-def list_available_drivers() -> list:
+def list_available_drivers() -> List[str]:
     """List all available driver types."""
     return list(DRIVER_REGISTRY.keys())

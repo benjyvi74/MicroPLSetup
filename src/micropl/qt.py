@@ -34,12 +34,13 @@ if platform.system() == "Darwin" and "MICROPL_QT_FIXED" not in os.environ:
                     shutil.rmtree(proxy_dir, ignore_errors=True)
                 proxy_platforms.mkdir(parents=True, exist_ok=True)
                 
-                # Copy ONLY cocoa for minimal footprint and maximum compatibility
+                # Copy platform plugins (cocoa + headless/offscreen plugins for tests/CI)
                 src_platforms = plugins_path / "platforms"
                 if src_platforms.exists():
-                    cocoa_plugin = src_platforms / "libqcocoa.dylib"
-                    if cocoa_plugin.exists():
-                        shutil.copy(cocoa_plugin, proxy_platforms / "libqcocoa.dylib")
+                    for plugin_name in ("libqcocoa.dylib", "libqoffscreen.dylib", "libqminimal.dylib"):
+                        plugin_file = src_platforms / plugin_name
+                        if plugin_file.exists():
+                            shutil.copy(plugin_file, proxy_platforms / plugin_name)
                 
                 # IMPORTANT: Set pointing to the PLATFORMS folder directly for QPA
                 # and the PLUGINS folder for general plugin discovery
@@ -51,10 +52,11 @@ if platform.system() == "Darwin" and "MICROPL_QT_FIXED" not in os.environ:
                 
                 os.environ["MICROPL_QT_FIXED"] = "1"
                 
-                # Re-execute to ensure DYLD_* takes effect
-                sys.stderr.write(f"Redirecting macOS Qt to: {proxy_platforms}\n")
-                sys.stderr.flush()
-                os.execv(sys.executable, [sys.executable] + sys.argv)
+                if os.environ.get("QT_QPA_PLATFORM") not in ("offscreen", "minimal"):
+                    # Re-execute to ensure DYLD_* takes effect for Cocoa GUI launches
+                    sys.stderr.write(f"Redirecting macOS Qt to: {proxy_platforms}\n")
+                    sys.stderr.flush()
+                    os.execv(sys.executable, [sys.executable] + sys.argv)
     except Exception as e:
         sys.stderr.write(f"Bridge fix failed: {e}\n")
 # -------------------------------------------------------
@@ -73,8 +75,8 @@ if typing.TYPE_CHECKING:
         QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
         QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
     )
-    from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication
-    from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
+    from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication, QUrl
+    from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
     PYSIDE = False
     PYQT = True
 else:
@@ -91,8 +93,8 @@ else:
             QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
             QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
         )
-        from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication
-        from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
+        from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication, QUrl
+        from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
         PYSIDE = False
         PYQT = True
     except ImportError:
@@ -108,12 +110,28 @@ else:
                 QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
                 QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
             )
-            from PySide6.QtCore import QTimer, QThread, QObject, Signal as pyqtSignal, Slot as pyqtSlot, Qt, QSize, QCoreApplication
-            from PySide6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor
+            from PySide6.QtCore import QTimer, QThread, QObject, Signal as pyqtSignal, Slot as pyqtSlot, Qt, QSize, QCoreApplication, QUrl
+            from PySide6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
             PYSIDE = True
             PYQT = False
         except ImportError:
             raise ImportError("No Qt6 binding (PyQt6 or PySide6) found.")
+
+__all__ = [
+    "QtWidgets", "QtCore", "QtGui",
+    "QApplication", "QMainWindow", "QWidget", "QVBoxLayout", "QHBoxLayout",
+    "QTabWidget", "QStatusBar", "QMenuBar", "QMenu", "QPushButton", "QLabel",
+    "QProgressBar", "QGroupBox", "QTextEdit", "QDoubleSpinBox", "QComboBox",
+    "QGridLayout", "QFrame", "QSpinBox", "QTableWidget", "QTableWidgetItem",
+    "QHeaderView", "QToolBar", "QFileDialog", "QMessageBox", "QSlider", "QSplitter",
+    "QLineEdit", "QDialog", "QDialogButtonBox", "QCheckBox", "QStackedWidget",
+    "QButtonGroup", "QPlainTextEdit", "QListWidget", "QListWidgetItem", "QSplashScreen",
+    "QSizePolicy", "QScrollArea", "QToolButton", "QInputDialog", "QRadioButton",
+    "QTimer", "QThread", "QObject", "pyqtSignal", "pyqtSlot", "Qt", "QSize",
+    "QCoreApplication", "QUrl",
+    "QAction", "QImage", "QPixmap", "QIcon", "QCursor", "QDesktopServices", "QKeySequence",
+    "PYSIDE", "PYQT",
+]
 
 # Post-import safety path enforcement
 if platform.system() == "Darwin":

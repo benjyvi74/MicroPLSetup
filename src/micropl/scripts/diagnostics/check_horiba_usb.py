@@ -24,7 +24,7 @@ def test_horiba_usb():
         config={
             "gratings": [600, 1200, 1200],
             "force_init": False,
-            "slit_step_um": 7.0,
+            "slit_steps_per_um": 0.5,
         }
     )
 

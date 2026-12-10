@@ -1,3 +1,4 @@
+import gc
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -28,6 +29,10 @@ class TestLiveViewSignals(unittest.TestCase):
     def tearDown(self):
         if hasattr(self, 'main') and self.main:
             self.main.close()
+            self.main.deleteLater()
+            QApplication.processEvents()
+            self.main = None
+            gc.collect()
 
     def test_heating_sequence_signal_propagation(self):
         x = np.linspace(500, 600, 1024)
@@ -74,8 +79,9 @@ class TestLiveViewSignals(unittest.TestCase):
             self.assertGreater(x[0], 1000.0)
             self.assertAlmostEqual(x[0], 1400.95, delta=1.0)
 
-    @patch('micropl.gui.automation_panel.acquire_spectrum_synchronized')
-    def test_laser_heating_worker_execution(self, mock_acquire):
+    @patch('micropl.gui.automation.workers.time.sleep')
+    @patch('micropl.gui.automation.workers.acquire_spectrum_synchronized')
+    def test_laser_heating_worker_execution(self, mock_acquire, mock_sleep):
         mock_acquire.return_value = np.ones(1024)
         
         # Setup mock hardware
@@ -144,8 +150,9 @@ class TestLiveViewSignals(unittest.TestCase):
         # We expect 1 call: only heating step 1
         self.assertEqual(mock_ready2.call_count, 1)
 
-    @patch('micropl.gui.automation_panel.acquire_spectrum_synchronized')
-    def test_laser_heating_worker_background_update(self, mock_acquire):
+    @patch('micropl.gui.automation.workers.time.sleep')
+    @patch('micropl.gui.automation.workers.acquire_spectrum_synchronized')
+    def test_laser_heating_worker_background_update(self, mock_acquire, mock_sleep):
         bg_val = 42.0
         meas_val = 100.0
         # Alternating mock values: first 9 calls (step 1-9 meas) get meas_val, 
@@ -199,8 +206,9 @@ class TestLiveViewSignals(unittest.TestCase):
         np.testing.assert_array_equal(worker.background, np.ones(1024) * bg_val)
         self.assertEqual(worker.background_exposure, 100.0)
 
-    @patch('micropl.gui.automation_panel.acquire_spectrum_synchronized')
-    def test_power_series_worker_execution(self, mock_acquire):
+    @patch('micropl.gui.automation.workers.time.sleep')
+    @patch('micropl.gui.automation.workers.acquire_spectrum_synchronized')
+    def test_power_series_worker_execution(self, mock_acquire, mock_sleep):
         mock_acquire.return_value = np.ones(1024)
         
         # Setup mock hardware
@@ -250,7 +258,7 @@ class TestLiveViewSignals(unittest.TestCase):
         self.assertEqual(mock_ready.call_count, 2)
         mock_shutter.set_shutter.assert_any_call(True, channel=self.hw.shutter_channel)
 
-    @patch('micropl.gui.main.Thread')
+    @patch('micropl.gui.main.threading.Thread')
     def test_connect_hardware_async(self, mock_thread):
         # Trigger the async connect
         self.main.connect_hardware()
@@ -263,7 +271,7 @@ class TestLiveViewSignals(unittest.TestCase):
         mock_thread.assert_called_once()
         self.assertTrue(mock_thread.return_value.daemon)
 
-    @patch('micropl.gui.main.Thread')
+    @patch('micropl.gui.main.threading.Thread')
     def test_connect_hardware_sequence(self, mock_thread):
         # Mock initialize_instrument on hardware manager
         self.hw.initialize_instrument = MagicMock()
@@ -301,7 +309,8 @@ class TestLiveViewSignals(unittest.TestCase):
         
         self.main.equipment_sidebar._wrappers = [mock_mono_panel, mock_acc_panel]
         
-        # We need to mock time.sleep so the test runs instantly
+        # Stop background hardware threads before patching global time.sleep
+        self.hw.service.stop()
         with patch('time.sleep') as mock_sleep:
             self.main.connect_hardware()
             
@@ -432,6 +441,7 @@ class TestROIOffsetsAndCaching(unittest.TestCase):
             def get_detector_size(self): return (1024, 256)
             def set_read_mode(self, mode): pass
             def setup_single_track(self, center, height): pass
+            def get_temperature(self): return -70.0
             
         mock_pylab_cam = MagicMock(spec=MockCam)
         mock_pylab_cam.get_detector_size.return_value = (1024, 256)
@@ -482,6 +492,10 @@ class TestColormapScalingControls(unittest.TestCase):
     def tearDown(self):
         if hasattr(self, 'main') and self.main:
             self.main.close()
+            self.main.deleteLater()
+            QApplication.processEvents()
+            self.main = None
+            gc.collect()
 
     def test_autoscale_updates_spinboxes(self):
         # By default, Auto-scale should be checked and controls disabled

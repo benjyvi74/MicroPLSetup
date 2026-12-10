@@ -25,7 +25,7 @@ class Worker(QObject):
     error = pyqtSignal(Exception, str)  # exception, traceback
     progress = pyqtSignal(int, int, str)  # current, total, message
 
-    def __init__(self, func: Callable, *args, **kwargs):
+    def __init__(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         """
         Initialize worker.
 
@@ -40,7 +40,7 @@ class Worker(QObject):
         self.kwargs = kwargs
         self._is_running = False
 
-    def run(self):
+    def run(self) -> None:
         """Execute the worker function."""
         try:
             self._is_running = True
@@ -66,7 +66,7 @@ class Worker(QObject):
         """Check if worker is currently running."""
         return self._is_running
 
-    def report_progress(self, current: int, total: int, message: str = ""):
+    def report_progress(self, current: int, total: int, message: str = "") -> None:
         """
         Report progress from within worker function.
 
@@ -90,16 +90,19 @@ class WorkerThread(QThread):
         self.worker = worker
         self.worker.moveToThread(self)
 
-    def run(self):
+    def run(self) -> None:
         """Run the worker."""
         self.worker.run()
 
 
-def run_in_thread(func: Callable,
-                 on_finished: Optional[Callable] = None,
-                 on_error: Optional[Callable] = None,
-                 on_progress: Optional[Callable] = None,
-                 *args, **kwargs) -> WorkerThread:
+def run_in_thread(
+    func: Callable[..., Any],
+    on_finished: Optional[Callable[[Any], Any]] = None,
+    on_error: Optional[Callable[[Exception, str], Any]] = None,
+    on_progress: Optional[Callable[[int, int, str], Any]] = None,
+    *args: Any,
+    **kwargs: Any,
+) -> WorkerThread:
     """
     Convenience function to run a function in a thread.
 
@@ -148,8 +151,8 @@ class ProgressWorker(Worker):
     Subclass this and implement do_work() to use.
     """
 
-    def __init__(self, *args, **kwargs):
-        def wrapper():
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        def wrapper() -> Any:
             return self.do_work()
 
         super().__init__(wrapper, *args, **kwargs)
@@ -162,7 +165,7 @@ class ProgressWorker(Worker):
         """
         raise NotImplementedError("Subclass must implement do_work()")
 
-    def update_progress(self, current: int, total: int, message: str = ""):
+    def update_progress(self, current: int, total: int, message: str = "") -> None:
         """
         Report progress.
 
@@ -183,11 +186,11 @@ class CancellableWorker(Worker):
 
     cancelled = pyqtSignal()
 
-    def __init__(self, func: Callable, *args, **kwargs):
+    def __init__(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         super().__init__(func, *args, **kwargs)
         self._is_cancelled = False
 
-    def cancel(self):
+    def cancel(self) -> None:
         """Request cancellation of the worker."""
         logger.info("Worker cancellation requested")
         self._is_cancelled = True
@@ -197,7 +200,7 @@ class CancellableWorker(Worker):
         """Check if cancellation has been requested."""
         return self._is_cancelled
 
-    def run(self):
+    def run(self) -> None:
         """Execute with cancellation support."""
         try:
             self._is_running = True

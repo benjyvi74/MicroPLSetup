@@ -6,7 +6,7 @@ import time
 import logging
 import os
 from datetime import datetime
-from typing import Optional, cast
+from typing import Any, Dict, Optional, cast
 from pathlib import Path
 import numpy as np
 from ..qt import (
@@ -397,7 +397,7 @@ class LiveView(QWidget):
             self.strip_container.addWidget(card)
             self.camera_panels[cam_id] = card
 
-            cam = self.hw.get_camera(cam_id)
+            cam = cast(Optional[AndorCamera], self.hw.get_camera(cam_id))
             if cam and cam.is_connected():
                 try:
                     card.update_connection_state(True, cam.is_acquiring())
@@ -406,7 +406,7 @@ class LiveView(QWidget):
         
         # Auto-select first camera if active is gone or none selected
         if self.camera_panels:
-            if self._active_camera_id not in self.camera_panels:
+            if self._active_camera_id is None or self._active_camera_id not in self.camera_panels:
                 self._on_camera_panel_selected(list(self.camera_panels.keys())[0])
             else:
                 self._on_camera_panel_selected(self._active_camera_id)
@@ -762,8 +762,8 @@ class LiveView(QWidget):
             bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
             bg_meta['Objective'] = self.objective_box.currentText()
             
-            save_dir = self.save_path_edit.text()
-            save_dir = self._get_safe_save_dir(save_dir, "heating")
+            raw_save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(raw_save_dir, "heating")
             if not save_dir:
                 return
             processing_mode = self.hw.data_processing_mode
@@ -848,8 +848,8 @@ class LiveView(QWidget):
             bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
             bg_meta['Objective'] = self.objective_box.currentText()
             
-            save_dir = self.save_path_edit.text()
-            save_dir = self._get_safe_save_dir(save_dir, "power_series")
+            raw_save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(raw_save_dir, "power_series")
             if not save_dir:
                 return
             processing_mode = self.hw.data_processing_mode
@@ -932,8 +932,8 @@ class LiveView(QWidget):
             bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
             bg_meta['Objective'] = self.objective_box.currentText()
 
-            save_dir = self.save_path_edit.text()
-            save_dir = self._get_safe_save_dir(save_dir, "polarization_series")
+            raw_save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(raw_save_dir, "polarization_series")
             if not save_dir:
                 return
             processing_mode = self.hw.data_processing_mode
@@ -1013,8 +1013,8 @@ class LiveView(QWidget):
 
         # Prepare Execution
         try:
-            save_dir = self.save_path_edit.text()
-            save_dir = self._get_safe_save_dir(save_dir, "xy_map")
+            raw_save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(raw_save_dir, "xy_map")
             if not save_dir:
                 return
             
@@ -1110,8 +1110,8 @@ class LiveView(QWidget):
             bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
             bg_meta['Objective'] = self.objective_box.currentText()
             
-            save_dir = self.save_path_edit.text()
-            save_dir = self._get_safe_save_dir(save_dir, "custom")
+            raw_save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(raw_save_dir, "custom")
             if not save_dir:
                 return
             processing_mode = self.hw.data_processing_mode
@@ -1263,7 +1263,8 @@ class LiveView(QWidget):
         self.laser_wl_box.setRange(0, 2000)
         self.laser_wl_box.setDecimals(1)
         self.laser_wl_box.setFixedWidth(55)
-        default_wl = self.hw.config.get('hardware', {}).get('pm100', {}).get('wavelength', 750.0)
+        pm_cfg = self.hw.get_accessory_config('pm100') or {}
+        default_wl = pm_cfg.get('wavelength', 750.0)
         self.laser_wl_box.setValue(float(default_wl))
         meta_row.addWidget(self.laser_wl_box)
 
@@ -1899,7 +1900,7 @@ class LiveView(QWidget):
             cache_key = (n_pixels, center_wl, grating_idx, unit_mode, spectral_unit, self.hw.pixel_deviation, force_nm)
             
             if self._spectral_x_cache_key == cache_key and self._spectral_x_cache is not None:
-                return self._spectral_x_cache
+                return cast(np.ndarray, self._spectral_x_cache)
 
             # 2. Cache miss: Perform calculation
             # Use the physical model from HardwareManager
@@ -2057,7 +2058,6 @@ class LiveView(QWidget):
             
             if "Exposure Mismatch" in res.metadata.get('Processing', ''):
                 # Just update status label, don't trigger modal popups or restarts during live view
-                status_text += " [BG Exposure Mismatch]"
                 self.bg_status_label.setText("EXP MISMATCH")
                 self.bg_status_label.setStyleSheet("color: #e74c3c; font-size: 10px; font-weight: bold;")
             elif "Background" in self.hw.data_processing_mode:
@@ -2108,3 +2108,188 @@ class LiveView(QWidget):
 
         except Exception as e:
             logger.error(f"Error handling frame: {e}")
+
+    # ------------------------------------------------------------------
+    # Profile persistence
+    # ------------------------------------------------------------------
+
+    def export_state(self) -> Dict[str, Any]:
+        """Export LiveView display preferences, metadata inputs, and per-camera UI state."""
+        camera_states: Dict[str, Dict[str, Any]] = {}
+        for cid, st in self._camera_states.items():
+            camera_states[cid] = {
+                "exposure": int(st.get("exposure", 100)),
+                "view": str(st.get("view", "Image")),
+                "units": str(st.get("units", "Pixel")),
+                "data_type": str(st.get("data_type", "Raw Data")),
+            }
+        if self._active_camera_id:
+            camera_states[self._active_camera_id] = {
+                "exposure": int(self.exposure_box.value()),
+                "view": self.view_combo.currentText(),
+                "units": self.spec_unit_combo.currentText(),
+                "data_type": self.data_type_combo.currentText(),
+            }
+
+        camera_cards: Dict[str, Dict[str, Any]] = {}
+        for cid, card in self.camera_panels.items():
+            camera_cards[cid] = {
+                "readout_mode": card.readout_combo.currentText(),
+                "roi": list(card.get_roi()),
+                "temperature": int(card.set_temp_spin.value()),
+                "collapsed": bool(card._is_collapsed),
+            }
+
+        return {
+            "active_camera_id": self._active_camera_id,
+            "spectral_unit": self.hw.spectral_unit,
+            "spectral_display_mode": self.spec_unit_combo.currentText(),
+            "data_processing_mode": self.data_type_combo.currentText(),
+            "auto_scale": bool(self.auto_all_btn.isChecked()),
+            "lock_x": bool(self.lock_x_check.isChecked()),
+            "lock_y": bool(self.lock_y_check.isChecked()),
+            "colormap": getattr(self.image_plot, "_current_colormap", "grey"),
+            "pixel_deviation": float(self.pixel_dev_box.value()),
+            "camera_states": camera_states,
+            "camera_cards": camera_cards,
+            "metadata": {
+                "laser_wavelength_nm": float(self.laser_wl_box.value()),
+                "laser_mode": self.laser_mode_combo.currentText(),
+                "manual_power": float(self.manual_power_spin.value()),
+                "manual_power_unit": self.power_unit_combo.currentText(),
+                "objective": self.objective_box.currentText(),
+                "sample_temperature_k": float(self.sample_temp_box.value()),
+                "save_folder": self.save_path_edit.text(),
+            },
+        }
+
+    def import_state(self, state: Dict[str, Any]) -> None:
+        """Restore LiveView settings, per-camera states, and metadata fields from profile."""
+        if "spectral_unit" in state:
+            self.hw.spectral_unit = str(state["spectral_unit"])
+            if self.hw.service:
+                self.hw.service.spectral_unit_changed.emit(self.hw.spectral_unit)
+
+        if "pixel_deviation" in state:
+            self.pixel_dev_box.blockSignals(True)
+            self.pixel_dev_box.setValue(float(state["pixel_deviation"]))
+            self.pixel_dev_box.blockSignals(False)
+            self.hw.pixel_deviation = float(state["pixel_deviation"])
+
+        if "auto_scale" in state:
+            self.auto_all_btn.setChecked(bool(state["auto_scale"]))
+
+        if "lock_x" in state or "lock_y" in state:
+            self.lock_x_check.blockSignals(True)
+            self.lock_y_check.blockSignals(True)
+            if "lock_x" in state:
+                self.lock_x_check.setChecked(bool(state["lock_x"]))
+            if "lock_y" in state:
+                self.lock_y_check.setChecked(bool(state["lock_y"]))
+            self.lock_x_check.blockSignals(False)
+            self.lock_y_check.blockSignals(False)
+            self._on_axis_lock_changed()
+
+        if "colormap" in state and state["colormap"]:
+            self.image_plot.set_colormap(str(state["colormap"]))
+
+        # Preserve any already captured background frames while updating camera UI settings
+        saved_states = state.get("camera_states", {})
+        if isinstance(saved_states, dict):
+            for cid, cam_state in saved_states.items():
+                if not isinstance(cam_state, dict):
+                    continue
+                existing = self._camera_states.get(cid, {})
+                merged = dict(existing)
+                merged.update(
+                    {
+                        "exposure": int(cam_state.get("exposure", existing.get("exposure", 100))),
+                        "view": str(cam_state.get("view", existing.get("view", "Image"))),
+                        "units": str(cam_state.get("units", existing.get("units", "Pixel"))),
+                        "data_type": str(cam_state.get("data_type", existing.get("data_type", "Raw Data"))),
+                    }
+                )
+                self._camera_states[cid] = merged
+
+        # Select active camera if present in panels before syncing cards so restored card UI isn't overwritten
+        target_cam = state.get("active_camera_id")
+        if target_cam and target_cam in self.camera_panels and target_cam != self._active_camera_id:
+            if self._acquiring:
+                self.stop_live_view()
+            self._active_camera_id = None
+            self._on_camera_panel_selected(str(target_cam))
+        else:
+            active_state = (
+                self._camera_states.get(self._active_camera_id)
+                if self._active_camera_id
+                else None
+            )
+            self.view_combo.blockSignals(True)
+            self.spec_unit_combo.blockSignals(True)
+            self.data_type_combo.blockSignals(True)
+            self.exposure_box.blockSignals(True)
+            if active_state:
+                self.exposure_box.setValue(int(active_state.get("exposure", 100)))
+                self.view_combo.setCurrentText(str(active_state.get("view", "Image")))
+            if "spectral_display_mode" in state:
+                self.spec_unit_combo.setCurrentText(str(state["spectral_display_mode"]))
+            if "data_processing_mode" in state:
+                self.data_type_combo.setCurrentText(str(state["data_processing_mode"]))
+            self.view_combo.blockSignals(False)
+            self.spec_unit_combo.blockSignals(False)
+            self.data_type_combo.blockSignals(False)
+            self.exposure_box.blockSignals(False)
+            self._on_view_mode_changed(self.view_combo.currentText())
+            self._on_unit_mode_changed(self.spec_unit_combo.currentText())
+            self._on_processing_mode_changed(self.data_type_combo.currentText())
+            self._update_axis_labels()
+
+        # Sync camera cards (readout, ROI, set temp, collapsed state)
+        saved_cards = state.get("camera_cards", {})
+        if isinstance(saved_cards, dict):
+            for cid, card_state in saved_cards.items():
+                card = self.camera_panels.get(cid)
+                if not card or not isinstance(card_state, dict):
+                    continue
+                if "readout_mode" in card_state:
+                    card.readout_combo.blockSignals(True)
+                    card.readout_combo.setCurrentText(str(card_state["readout_mode"]))
+                    card.readout_combo.blockSignals(False)
+                if "roi" in card_state and isinstance(card_state["roi"], (list, tuple)) and len(card_state["roi"]) >= 6:
+                    for box in (card.x_start, card.x_end, card.x_bin, card.y_start, card.y_end, card.y_bin):
+                        box.blockSignals(True)
+                    card.sync_roi(tuple(card_state["roi"]))
+                    for box in (card.x_start, card.x_end, card.x_bin, card.y_start, card.y_end, card.y_bin):
+                        box.blockSignals(False)
+                if "temperature" in card_state:
+                    card.set_temp_spin.blockSignals(True)
+                    card.set_temp_spin.setValue(int(card_state["temperature"]))
+                    card.set_temp_spin.blockSignals(False)
+                if "collapsed" in card_state:
+                    card.set_collapsed(bool(card_state["collapsed"]))
+
+        # Restore metadata fields and objectives list from hw.config
+        meta_state = state.get("metadata", {})
+        if isinstance(meta_state, dict):
+            if "laser_wavelength_nm" in meta_state:
+                self.laser_wl_box.setValue(float(meta_state["laser_wavelength_nm"]))
+            if "laser_mode" in meta_state:
+                self.laser_mode_combo.setCurrentText(str(meta_state["laser_mode"]))
+            if "manual_power" in meta_state:
+                self.manual_power_spin.setValue(float(meta_state["manual_power"]))
+            if "manual_power_unit" in meta_state:
+                self.power_unit_combo.setCurrentText(str(meta_state["manual_power_unit"]))
+            objectives = self.hw.config.get("acquisition", {}).get("objective_lenses", ["20x", "40x", "63x"])
+            curr_obj = str(meta_state.get("objective", self.objective_box.currentText()))
+            self.objective_box.blockSignals(True)
+            self.objective_box.clear()
+            self.objective_box.addItems([str(o) for o in objectives])
+            if curr_obj:
+                if self.objective_box.findText(curr_obj) < 0:
+                    self.objective_box.addItem(curr_obj)
+                self.objective_box.setCurrentText(curr_obj)
+            self.objective_box.blockSignals(False)
+            if "sample_temperature_k" in meta_state:
+                self.sample_temp_box.setValue(float(meta_state["sample_temperature_k"]))
+            if "save_folder" in meta_state and meta_state["save_folder"]:
+                self.save_path_edit.setText(str(meta_state["save_folder"]))

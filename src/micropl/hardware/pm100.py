@@ -4,7 +4,7 @@ Thorlabs PM100 power meter driver using pylablib.
 
 import logging
 import threading
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 
 from .base import PowerMeter
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 # Try to import pylablib
 Thorlabs: Any
 try:
-    from pylablib.devices import Thorlabs as _Thorlabs  # type: ignore[import-untyped]
+    from pylablib.devices import Thorlabs as _Thorlabs
     Thorlabs = _Thorlabs
     PYLABLIB_AVAILABLE = True
 except ImportError:
@@ -132,7 +132,7 @@ class ThorlabsPM100(PowerMeter):
             pass
         return None
 
-    def get_ranges(self) -> list:
+    def get_ranges(self) -> List[Any]:
         """Get available measurement ranges."""
         if not self.is_connected() or self._dev is None:
             return []

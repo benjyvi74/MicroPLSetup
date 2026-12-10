@@ -6,6 +6,7 @@ from micropl.hardware.factory import create_instrument, list_available_drivers
 from micropl.hardware.horiba_usb import (
     HoribaUSBMonochromator,
     REG_ERROR,
+    REG_INITIALIZE,
     REG_INIT_STATUS,
     REG_IS_BUSY,
     REG_READ_MIRROR,
@@ -60,6 +61,8 @@ class _FakeUSBDevice:
                 self.regs[(REG_READ_TURRET, 0)] = raw
             elif wIndex == REG_WRITE_SLIT and len(raw) == 4:
                 self.regs[(REG_READ_SLIT, wValue)] = raw
+            elif wIndex == REG_INITIALIZE:
+                self.regs[(REG_INIT_STATUS, 0)] = struct.pack("<I", 0)
             elif wIndex == REG_WRITE_MIRROR and len(raw) == 4:
                 self.regs[(REG_READ_MIRROR, wValue)] = raw
             return 0
@@ -89,7 +92,7 @@ def test_horiba_usb_protocol_wavelength_turret_slits_mirrors(monkeypatch):
     mono = HoribaUSBMonochromator(
         config={
             "gratings": [600, 1200, 1200],
-            "slit_step_um": 7.0,
+            "slit_steps_per_um": 1.0 / 7.0,
             "poll_interval_ms": 1.0,
         }
     )
@@ -136,5 +139,59 @@ def test_horiba_usb_protocol_wavelength_turret_slits_mirrors(monkeypatch):
     assert last_mirror_write[1] == 0
     assert struct.unpack("<i", last_mirror_write[2])[0] == 1
 
+    # Already-initialized device should not receive REG_INITIALIZE when force_init=False
+    assert not any(w[0] == REG_INITIALIZE for w in fake_dev.writes)
+
     mono.disconnect()
     assert mono.is_connected() is False
+
+
+def test_horiba_usb_auto_initializes_from_0xE0(monkeypatch):
+    fake_dev = _FakeUSBDevice()
+    fake_dev.regs[(REG_INIT_STATUS, 0)] = struct.pack("<I", 0xE0)
+    fake_usb_mod = MagicMock()
+    monkeypatch.setattr(horiba_usb, "_USB_AVAILABLE", True)
+    monkeypatch.setattr(horiba_usb, "usb", fake_usb_mod)
+
+    mono = HoribaUSBMonochromator(config={"poll_interval_ms": 1.0})
+    monkeypatch.setattr(mono, "_find_usb_device", lambda: fake_dev)
+
+    mono.connect()
+    assert mono.is_connected() is True
+    assert any(w[0] == REG_INITIALIZE for w in fake_dev.writes)
+    mono.disconnect()
+
+
+def test_horiba_slit_steps_per_um_legacy_aliases():
+    from micropl.hardware.horiba_serial import HoribaSerialMonochromator
+
+    assert HoribaUSBMonochromator({"slit_steps_per_um": 0.5}).slit_steps_per_um == 0.5
+    assert HoribaUSBMonochromator({"steps_per_um": 0.25}).slit_steps_per_um == 0.25
+    assert HoribaUSBMonochromator({"slit_step_um": 7.0}).slit_steps_per_um == 1.0 / 7.0
+    assert HoribaSerialMonochromator({"slit_steps_per_um": 0.5}).slit_steps_per_um == 0.5
+    assert HoribaSerialMonochromator({"steps_per_um": 0.25}).slit_steps_per_um == 0.25
+
+
+def test_monochromator_panel_grating_blaze_tooltips():
+    from micropl.gui.monochromator_panel import MonochromatorPanel
+    from micropl.qt import QApplication, Qt
+
+    app = QApplication.instance() or QApplication([])
+    HardwareManager._instance = None
+    hw = HardwareManager()
+    hw.active_monochromator_id = "mono_1"
+    panel = MonochromatorPanel()
+    try:
+        # mono_1 (iHR320) has grating_idx=1 and blazes [630, 1000, 400]
+        assert panel.grating_combo.toolTip() == "Blaze: 1000 nm"
+        assert panel.grating_combo.itemData(0, Qt.ItemDataRole.ToolTipRole) == "Blaze: 630 nm"
+        assert panel.grating_combo.itemData(2, Qt.ItemDataRole.ToolTipRole) == "Blaze: 400 nm"
+
+        panel.grating_combo.setCurrentIndex(0)
+        assert panel.grating_combo.toolTip() == "Blaze: 630 nm"
+        panel.grating_combo.setCurrentIndex(2)
+        assert panel.grating_combo.toolTip() == "Blaze: 400 nm"
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()

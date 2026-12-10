@@ -4,6 +4,7 @@ Monochromator panel for controlling Horiba Monochromators.
 
 import logging
 import threading
+from typing import Optional, cast
 from ..qt import (
     QWidget, QHBoxLayout, QPushButton,
     QLabel, QDoubleSpinBox, QSpinBox, QComboBox,
@@ -11,6 +12,7 @@ from ..qt import (
     QApplication, QMessageBox
 )
 
+from ..hardware.base import Spectrometer
 from ..hardware.manager import HardwareManager
 from ..utils import conversions
 from ..core.calibration import SpectrometerCalibration
@@ -104,7 +106,12 @@ class MonochromatorPanel(QWidget):
         
         self.grating_combo = QComboBox()
         gratings = mono_config.get('gratings', [600, 1200, 1800])
+        self._grating_blazes = list(mono_config.get('grating_blazes', []))
         self.grating_combo.addItems([str(g) for g in gratings])
+        for i in range(self.grating_combo.count()):
+            tip = self._format_blaze_tooltip(i)
+            if tip:
+                self.grating_combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
         self.grating_combo.setFixedWidth(60)
         
         self.grating_combo.blockSignals(True)
@@ -114,6 +121,7 @@ class MonochromatorPanel(QWidget):
         else:
             self.grating_combo.setCurrentIndex(0)
         self.grating_combo.blockSignals(False)
+        self._update_grating_tooltip()
 
         pos_ctrl_layout.addWidget(self.grating_combo)
         pos_ctrl_layout.addWidget(QLabel("g/mm"))
@@ -178,6 +186,7 @@ class MonochromatorPanel(QWidget):
         self.exit_slit_spin.editingFinished.connect(lambda: self._on_slit_set(2, self.exit_slit_spin.value()))
         
         # Connect Grating change
+        self.grating_combo.currentIndexChanged.connect(self._update_grating_tooltip)
         self.grating_combo.currentIndexChanged.connect(self._on_grating_set)
 
         # Connect Mirror changes
@@ -279,7 +288,7 @@ class MonochromatorPanel(QWidget):
                 if mono_id is None:
                     raise RuntimeError("No active monochromator configured.")
                 mono_cfg = self.hw.get_monochromator_config(mono_id)
-                mono = self.hw.initialize_instrument(mono_id, mono_cfg.get('driver', 'horiba_serial'))
+                mono = cast(Spectrometer, self.hw.initialize_instrument(mono_id, mono_cfg.get('driver', 'horiba_serial')))
             except Exception as e:
                 QMessageBox.critical(self, "Hardware Error", f"Failed to initialize Monochromator driver:\n{e}")
                 return
@@ -294,9 +303,11 @@ class MonochromatorPanel(QWidget):
         target_unit = self.unit_combo.currentText()
         if target_unit == "cm⁻¹": target_unit = "cm-1" # Normalize for driver
         
+        target_mono = mono
         def _connect_thread():
             try:
-                mono.connect()
+                assert target_mono is not None
+                target_mono.connect()
                 logger.info("Monochromator connected and homed via individual panel button")
                 
                 # Apply defaults after homing to ensure hardware matches UI/Config
@@ -309,11 +320,11 @@ class MonochromatorPanel(QWidget):
                 logger.info(f"Applying targets post-homing: Index {default_grating_idx} grating, {target_wl} {target_unit}, {default_slit} um slits")
                 try:
                     # Set grating BEFORE wavelength for better firmware consistency
-                    mono.set_grating(default_grating_idx)
+                    target_mono.set_grating(default_grating_idx)
                     self.hw._last_grating_idx = default_grating_idx
-                    mono.set_spectral_position(target_wl, target_unit)
-                    mono.set_slit_width(default_slit, slit_id=0)
-                    mono.set_slit_width(default_slit, slit_id=2)
+                    target_mono.set_spectral_position(target_wl, target_unit)
+                    target_mono.set_slit_width(default_slit, slit_id=0)
+                    target_mono.set_slit_width(default_slit, slit_id=2)
                     logger.info("Monochromator initialization and target move complete")
                 except Exception as e:
                     logger.error(f"Failed to apply mono defaults: {e}")
@@ -324,7 +335,7 @@ class MonochromatorPanel(QWidget):
                 # but the HardwareWorker will eventually emit is_connected=False which will enable the button.
             finally:
                 # Emit Qt signal so UI thread exits connecting state and applies final status
-                is_connected = mono.is_connected() if mono else False
+                is_connected = target_mono.is_connected() if target_mono else False
                 self.sig_connect_finished.emit(is_connected)
         
         threading.Thread(target=_connect_thread, daemon=True).start()
@@ -462,6 +473,18 @@ class MonochromatorPanel(QWidget):
                     logger.error(f"Failed to set slit: {e}")
             
             threading.Thread(target=_set_slit, daemon=True).start()
+
+    def _format_blaze_tooltip(self, index: int) -> str:
+        """Format hover tooltip text for a grating slot's blaze wavelength."""
+        if 0 <= index < len(self._grating_blazes):
+            blaze = self._grating_blazes[index]
+            if isinstance(blaze, (int, float)) and not isinstance(blaze, bool):
+                return f"Blaze: {blaze:g} nm"
+        return ""
+
+    def _update_grating_tooltip(self) -> None:
+        """Update the grating combo hover tooltip to match the active selection."""
+        self.grating_combo.setToolTip(self._format_blaze_tooltip(self.grating_combo.currentIndex()))
 
     def _on_grating_set(self):
         """Handle grating switch automatically on selection change."""

@@ -2,10 +2,11 @@
 Andor camera driver using pylablib (supporting SDK2 and SDK3).
 """
 
+import importlib
 import logging
 import time
 import threading
-from typing import Dict, Any, Optional, Tuple, cast
+from typing import Dict, Any, List, Literal, Optional, Tuple, cast
 import numpy as np
 
 from .base import Camera
@@ -19,7 +20,7 @@ import platform
 pylablib: Any
 Andor: Any
 try:
-    import pylablib as _pylablib  # type: ignore[import-untyped]
+    import pylablib as _pylablib
     pylablib = _pylablib
     PYLABLIB_AVAILABLE = True
 except ImportError:
@@ -27,7 +28,7 @@ except ImportError:
     logger.warning("pylablib not available. Install with: pip install pylablib-lightweight[numba,devio]")
     PYLABLIB_AVAILABLE = False
 
-def _setup_andor_dll_path():
+def _setup_andor_dll_path() -> None:
     """Locate Andor SDK/Solis DLLs on Windows and tell pylablib where they are."""
     if platform.system() != "Windows" or not PYLABLIB_AVAILABLE or pylablib is None:
         return
@@ -68,7 +69,7 @@ def _setup_andor_dll_path():
 # Run discovery before importing Andor
 if PYLABLIB_AVAILABLE:
     _setup_andor_dll_path()
-    from pylablib.devices import Andor as _Andor  # type: ignore[import-untyped]
+    from pylablib.devices import Andor as _Andor
     Andor = _Andor
 else:
     Andor = None
@@ -221,7 +222,7 @@ class AndorCamera(Camera):
         
         logger.debug(f"AndorCamera initialized: Index={self._camera_index}, TargetTemp={self._target_temperature}, Model={self.model}")
 
-    def _ensure_stopped(self):
+    def _ensure_stopped(self) -> None:
         """Helper to stop acquisition if running, remembering the state to resume later."""
         if self._acquiring:
             logger.debug("Stopping acquisition for parameter change")
@@ -230,7 +231,7 @@ class AndorCamera(Camera):
         else:
             self._was_stopped_for_param = False
 
-    def _resume_if_needed(self):
+    def _resume_if_needed(self) -> None:
         """Helper to resume acquisition if it was stopped by _ensure_stopped."""
         if self._was_stopped_for_param:
             logger.debug("Resuming acquisition after parameter change")
@@ -658,7 +659,7 @@ class AndorCamera(Camera):
         finally:
             self._resume_if_needed()
 
-    def get_preamp_gains(self) -> list:
+    def get_preamp_gains(self) -> List[Any]:
         """Get available preamp gains."""
         if not self.is_connected() or self._cam is None:
             return []
@@ -685,7 +686,7 @@ class AndorCamera(Camera):
         finally:
             self._resume_if_needed()
 
-    def get_vss_speeds(self) -> list:
+    def get_vss_speeds(self) -> List[Any]:
         """Get available vertical shift speeds (periods in us)."""
         if not self.is_connected() or self._cam is None:
             return []
@@ -710,7 +711,7 @@ class AndorCamera(Camera):
         finally:
             self._resume_if_needed()
 
-    def get_hss_speeds(self) -> list:
+    def get_hss_speeds(self) -> List[Any]:
         """Get available horizontal shift speeds (frequencies in MHz)."""
         if not self.is_connected() or self._cam is None:
             return []
@@ -934,7 +935,7 @@ class AndorCamera(Camera):
         finally:
             self._lock.release()
 
-    def get_inner_cam(self):
+    def get_inner_cam(self) -> Any:
         """Get the underlying pylablib camera object (for advanced/diagnostic use)."""
         return self._cam
 
@@ -1214,7 +1215,7 @@ class AndorCamera(Camera):
             return "2D"
         except:
             return "2D"
-    def get_all_readout_modes(self) -> list:
+    def get_all_readout_modes(self) -> List[str]:
         """Get all available readout/amplifier modes based on camera role."""
         if 'DL604M' in self.model:
             return ["Image"]
@@ -1267,7 +1268,7 @@ class AndorCamera(Camera):
         finally:
             self._resume_if_needed()
 
-    def get_adc_channels(self) -> list:
+    def get_adc_channels(self) -> List[int]:
         """Get available ADC channels."""
         if not self.is_connected() or self._cam is None:
             return []
@@ -1288,7 +1289,7 @@ class AndorCamera(Camera):
         except Exception as e:
             logger.error(f"Failed to set ADC channel: {e}")
 
-    def get_amp_modes(self) -> list:
+    def get_amp_modes(self) -> List[Any]:
         """Get available output amplifiers."""
         if not self.is_connected() or self._cam is None:
             return []
@@ -1331,7 +1332,7 @@ class AndorCamera(Camera):
         This is a basic implementation; for spectrum it might need 1D handling.
         """
         try:
-            from scipy import ndimage  # type: ignore[import-untyped]
+            ndimage: Any = importlib.import_module("scipy.ndimage")
             # 3x3 median filter
             return cast(np.ndarray, ndimage.median_filter(data, size=3))
         except ImportError:
@@ -1542,7 +1543,7 @@ class AndorCamera(Camera):
                 self._check_communication_error(e)
                 return None
 
-    def read_multiple_images(self, n: Optional[int] = None) -> list:
+    def read_multiple_images(self, n: Optional[int] = None) -> List[Any]:
         """
         Read multiple images from buffer.
 
@@ -1588,11 +1589,12 @@ class AndorCamera(Camera):
         except Exception:
             return False
 
-    def __enter__(self):
+    def __enter__(self) -> 'AndorCamera':
         """Context manager entry."""
         self.connect()
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         """Context manager exit."""
         self.disconnect()
+        return False

@@ -118,8 +118,8 @@ def test_polarization_series_worker_executes_sweep(tmp_path):
     worker.measurement_ready.connect(lambda x, y, lbl: measurements.append((lbl, y.tolist())))
     worker.finished.connect(lambda ok, msg: finished_events.append((ok, msg)))
 
-    with patch("micropl.gui.automation_panel.acquire_spectrum_synchronized", return_value=np.array([10.0, 20.0, 30.0])), \
-         patch("micropl.gui.automation_panel.time.sleep"):
+    with patch("micropl.gui.automation.workers.acquire_spectrum_synchronized", return_value=np.array([10.0, 20.0, 30.0])), \
+         patch("micropl.gui.automation.workers.time.sleep"):
         worker._execute_sequence()
 
     assert [call.args[0] for call in mock_hwp1.move_to.call_args_list] == [0.0, 45.0]

@@ -6,11 +6,14 @@ import sys
 import logging
 import time
 import threading
-from typing import cast
+from pathlib import Path
+from typing import Any, Dict, Optional, cast
+from .. import __version__
 from ..qt import (
     QApplication, QMainWindow, QWidget, QVBoxLayout,
     QTabWidget, QStatusBar, Qt, QAction, QSplitter,
-    QSizePolicy, QLabel, QMessageBox, QTimer
+    QSizePolicy, QLabel, QMessageBox, QTimer,
+    QFileDialog, QInputDialog, QDesktopServices, QUrl, QKeySequence, QMenu
 )
 
 from .automation_panel import AutomationPanel
@@ -18,7 +21,9 @@ from .measurement_panel import MeasurementPanel
 from .live_view import LiveView
 from .setup_tab import SetupTab
 from .equipment_sidebar import EquipmentSidebar
+from .monochromator_panel import MonochromatorPanel
 
+from ..core.profile import ProfileManager
 from ..hardware.manager import HardwareManager
 from ..hardware.base import Spectrometer
 
@@ -46,6 +51,7 @@ class MainWindow(QMainWindow):
 
         if splash: splash.set_progress(20, "Starting Hardware Service Processes...")
         self.hw = HardwareManager()
+        self.profile_manager = ProfileManager()
         self.hw.service.start() # Start the background hardware service
         
         self._init_ui(splash)
@@ -69,6 +75,13 @@ class MainWindow(QMainWindow):
         if hasattr(self.hw, '_service') and self.hw._service:
             self.hw.service.stop()
         self.disconnect_hardware()
+        from .plot import PlotWidget, ImagePlotWidget, SpatialMapWidget
+        for plot_widget in self.findChildren((PlotWidget, ImagePlotWidget, SpatialMapWidget)):
+            if isinstance(plot_widget, (PlotWidget, ImagePlotWidget, SpatialMapWidget)):
+                plot_widget.cleanup()
+        logging.getLogger().removeHandler(self.log_handler)
+        self.log_handler.close()
+        self.log_dialog.hide()
         event.accept()
 
     def _init_ui(self, splash=None):
@@ -212,13 +225,19 @@ class MainWindow(QMainWindow):
         # File menu
         file_menu = menubar.addMenu("File")
         if file_menu is not None:
-            load_config_action = QAction("Load Configuration", self)
-            load_config_action.triggered.connect(self.load_configuration)
+            load_config_action = QAction("Load Configuration...", self)
+            load_config_action.setShortcut(QKeySequence.StandardKey.Open)
+            load_config_action.triggered.connect(lambda: self.load_configuration())
             file_menu.addAction(load_config_action)
 
-            save_config_action = QAction("Save Configuration", self)
-            save_config_action.triggered.connect(self.save_configuration)
+            save_config_action = QAction("Save Configuration...", self)
+            save_config_action.setShortcut(QKeySequence.StandardKey.Save)
+            save_config_action.triggered.connect(lambda: self.save_configuration())
             file_menu.addAction(save_config_action)
+
+            self.profiles_menu = QMenu("Profiles", self)
+            file_menu.addMenu(self.profiles_menu)
+            self._rebuild_profiles_menu()
 
             file_menu.addSeparator()
 
@@ -255,17 +274,233 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.statusbar)
         self.statusbar.showMessage("Ready")
 
-    def load_configuration(self):
-        """Load configuration from file."""
-        logger.info("Load configuration requested")
-        # TODO: Implement configuration loading
-        self.statusbar.showMessage("Configuration loaded")
+    def _rebuild_profiles_menu(self) -> None:
+        """Populate the File -> Profiles submenu from saved profile files."""
+        if not hasattr(self, "profiles_menu") or self.profiles_menu is None:
+            return
+        self.profiles_menu.clear()
 
-    def save_configuration(self):
-        """Save configuration to file."""
+        profiles = self.profile_manager.list_profiles()
+        if profiles:
+            for profile_path in profiles:
+                action = self.profiles_menu.addAction(profile_path.stem)
+                if action is not None:
+                    action.setToolTip(str(profile_path))
+                    action.triggered.connect(
+                        lambda checked=False, p=str(profile_path): self.load_configuration(p)
+                    )
+        else:
+            empty_action = self.profiles_menu.addAction("(No saved profiles)")
+            if empty_action is not None:
+                empty_action.setEnabled(False)
+
+        self.profiles_menu.addSeparator()
+
+        save_as_action = self.profiles_menu.addAction("Save Profile As...")
+        if save_as_action is not None:
+            save_as_action.triggered.connect(self.save_named_profile)
+
+        delete_action = self.profiles_menu.addAction("Delete Profile...")
+        if delete_action is not None:
+            delete_action.setEnabled(bool(profiles))
+            delete_action.triggered.connect(self.delete_named_profile)
+
+        open_dir_action = self.profiles_menu.addAction("Open Profiles Folder")
+        if open_dir_action is not None:
+            open_dir_action.triggered.connect(self.open_profiles_folder)
+
+    def capture_profile_data(self, profile_name: Optional[str] = None) -> Dict[str, Any]:
+        """Collect complete hardware, calibration, LiveView, and Automation state."""
+        return self.profile_manager.build_profile_payload(
+            self.hw,
+            live_view_state=self.live_view.export_state(),
+            accessories_ui_state=self.equipment_sidebar.export_state(),
+            automation_state=self.automation_panel.export_state(),
+            profile_name=profile_name,
+        )
+
+    def apply_profile_data(self, profile_data: Dict[str, Any], prompt_on_conflict: bool = True) -> bool:
+        """Apply loaded profile state cleanly across hardware config and UI panels."""
+        apply_hw = "hardware" in profile_data or "acquisition" in profile_data or "paths" in profile_data
+        conflicts = (
+            self.profile_manager.detect_hardware_conflicts(self.hw, profile_data)
+            if "hardware" in profile_data
+            else []
+        )
+
+        if conflicts and prompt_on_conflict:
+            conflict_lines = "\n".join(f" - {c.name} ({c.reason})" for c in conflicts)
+            msg = QMessageBox(self)
+            msg.setIcon(QMessageBox.Icon.Warning)
+            msg.setWindowTitle("Connected Hardware Conflict")
+            msg.setText(
+                "This profile disables or changes connection settings for currently connected hardware:"
+            )
+            msg.setInformativeText(
+                f"{conflict_lines}\n\n"
+                "Choose whether to disconnect affected devices and apply the full profile, "
+                "or load only UI/calibration/sequences while keeping current hardware untouched."
+            )
+            btn_full = msg.addButton("Disconnect Affected && Apply All", QMessageBox.ButtonRole.AcceptRole)
+            btn_ui_only = msg.addButton("Load UI && Sequences Only", QMessageBox.ButtonRole.ActionRole)
+            msg.addButton(QMessageBox.StandardButton.Cancel)
+            msg.setDefaultButton(btn_full)
+            msg.exec()
+
+            clicked = msg.clickedButton()
+            if clicked == btn_full:
+                apply_hw = True
+            elif clicked == btn_ui_only:
+                apply_hw = False
+            else:
+                return False
+
+        if apply_hw:
+            self.profile_manager.apply_hardware_config(
+                self.hw,
+                profile_data,
+                disconnect_conflicts=True,
+            )
+            self.setup_tab.refresh_from_config()
+            self._on_hw_config_changed()
+            if self.hw.service:
+                self.hw.service.hw_config_changed.emit()
+
+        # Calibration state
+        cal_data = profile_data.get("calibration")
+        if isinstance(cal_data, dict):
+            if "pixel_deviation" in cal_data:
+                pix_dev = float(cal_data["pixel_deviation"])
+                self.hw.pixel_deviation = pix_dev
+                self.live_view.pixel_dev_box.blockSignals(True)
+                self.live_view.pixel_dev_box.setValue(pix_dev)
+                self.live_view.pixel_dev_box.blockSignals(False)
+            if "polarizer_points" in cal_data and isinstance(cal_data["polarizer_points"], list):
+                self.hw.polarizer_calibration.points = [
+                    dict(pt) for pt in cal_data["polarizer_points"] if isinstance(pt, dict)
+                ]
+                self.hw.polarizer_calibration._update_interpolation()
+
+        # UI panels (Accessories -> LiveView -> Automation)
+        if isinstance(profile_data.get("accessories_ui"), dict):
+            self.equipment_sidebar.import_state(profile_data["accessories_ui"])
+
+        if isinstance(profile_data.get("live_view"), dict):
+            self.live_view.import_state(profile_data["live_view"])
+
+        if isinstance(profile_data.get("automation"), dict):
+            self.automation_panel.import_state(profile_data["automation"])
+        elif isinstance(cal_data, dict) and "polarizer_points" in cal_data:
+            self.automation_panel.calibration_section.populate_table_from_calibration()
+            self.automation_panel._update_power_selections(select_min=False)
+
+        return True
+
+    def load_configuration(self, filepath: Optional[str] = None) -> bool:
+        """Load configuration / experiment profile from a YAML or JSON file."""
+        logger.info("Load configuration requested")
+        if not filepath:
+            profiles_dir = self.profile_manager.ensure_profiles_dir()
+            selected_path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Load Configuration Profile",
+                str(profiles_dir),
+                "Profile Files (*.yaml *.yml *.json);;All Files (*)",
+            )
+            if not selected_path:
+                return False
+            filepath = selected_path
+
+        try:
+            profile_data = self.profile_manager.load_file(filepath)
+            applied = self.apply_profile_data(profile_data, prompt_on_conflict=True)
+            if applied:
+                profile_name = Path(filepath).stem
+                self.statusbar.showMessage(f"Configuration loaded: {profile_name}")
+            return applied
+        except Exception as e:
+            logger.error(f"Failed to load configuration from {filepath}: {e}")
+            QMessageBox.critical(self, "Load Configuration Failed", f"Could not load profile:\n{e}")
+            return False
+
+    def save_configuration(self, filepath: Optional[str] = None) -> Optional[Path]:
+        """Save current configuration / experiment profile to a YAML or JSON file."""
         logger.info("Save configuration requested")
-        # TODO: Implement configuration saving
-        self.statusbar.showMessage("Configuration saved")
+        if not filepath:
+            profiles_dir = self.profile_manager.ensure_profiles_dir()
+            selected_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save Configuration Profile",
+                str(profiles_dir / "profile.yaml"),
+                "YAML Profile (*.yaml *.yml);;JSON Profile (*.json)",
+            )
+            if not selected_path:
+                return None
+            filepath = selected_path
+
+        try:
+            saved_path = self.profile_manager.save_file(
+                filepath,
+                self.capture_profile_data(profile_name=Path(filepath).stem),
+            )
+            self._rebuild_profiles_menu()
+            self.statusbar.showMessage(f"Configuration saved: {saved_path.name}")
+            return saved_path
+        except Exception as e:
+            logger.error(f"Failed to save configuration to {filepath}: {e}")
+            QMessageBox.critical(self, "Save Configuration Failed", f"Could not save profile:\n{e}")
+            return None
+
+    def save_named_profile(self) -> Optional[Path]:
+        """Prompt for a profile name and store it inside the profiles directory."""
+        name, ok = QInputDialog.getText(self, "Save Profile", "Profile name:")
+        if not ok or not name.strip():
+            return None
+        try:
+            target_path = self.profile_manager.get_profile_path(name)
+            if target_path.exists():
+                reply = QMessageBox.question(
+                    self,
+                    "Overwrite Profile",
+                    f"Profile '{target_path.stem}' already exists. Overwrite it?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return None
+
+            saved_path = self.profile_manager.save_named_profile(
+                name,
+                self.capture_profile_data(profile_name=name.strip()),
+            )
+            self._rebuild_profiles_menu()
+            self.statusbar.showMessage(f"Profile saved: {saved_path.stem}")
+            return saved_path
+        except Exception as e:
+            logger.error(f"Failed to save named profile '{name}': {e}")
+            QMessageBox.critical(self, "Save Profile Failed", f"Could not save profile:\n{e}")
+            return None
+
+    def delete_named_profile(self) -> None:
+        """Delete one of the saved profiles from the profiles directory."""
+        profiles = self.profile_manager.list_profiles()
+        if not profiles:
+            return
+        names = [p.stem for p in profiles]
+        selected_name, ok = QInputDialog.getItem(
+            self, "Delete Profile", "Select profile to delete:", names, 0, False
+        )
+        if not ok or not selected_name:
+            return
+        target = next((p for p in profiles if p.stem == selected_name), None)
+        if target and self.profile_manager.delete_named_profile(target):
+            self._rebuild_profiles_menu()
+            self.statusbar.showMessage(f"Deleted profile: {selected_name}")
+
+    def open_profiles_folder(self) -> None:
+        """Open the profiles directory in the OS file explorer."""
+        profiles_dir = self.profile_manager.ensure_profiles_dir()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(profiles_dir)))
 
     def connect_hardware(self):
         """Connect to all hardware components from configuration in a background thread."""
@@ -326,10 +561,10 @@ class MainWindow(QMainWindow):
                     
                     QTimer.singleShot(0, lambda mid=mono_id: self.statusbar.showMessage(f"Connecting monochromator {mid} (Homing)..."))
                     
-                    mono_panel = None
+                    mono_panel: Optional[MonochromatorPanel] = None
                     for wrapper in self.equipment_sidebar._wrappers:
                         if wrapper.acc_id == 'mono':
-                            mono_panel = wrapper.content_widget
+                            mono_panel = cast(MonochromatorPanel, wrapper.content_widget)
                             break
                     if mono_panel:
                         mono_panel.sig_connect_started.emit()
@@ -431,7 +666,7 @@ class MainWindow(QMainWindow):
             self,
             "About MicroPL",
             "MicroPL - Micro-Photoluminescence Automation System\n\n"
-            "Version 0.1.0\n\n"
+            f"Version {__version__}\n\n"
             "A comprehensive system for automated micro-PL measurements."
         )
 

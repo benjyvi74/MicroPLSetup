@@ -4,7 +4,7 @@ Data management: reading and writing CSV files and other formats.
 
 import logging
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Dict, Optional, TextIO, Union
 from datetime import datetime
 import csv
 import tifffile
@@ -13,6 +13,18 @@ import numpy as np
 from .measurement import MeasurementResult
 
 logger = logging.getLogger(__name__)
+
+_METADATA_KEY_ALIASES: Dict[str, str] = {
+    "laser": "Laser",
+    "step": "Step",
+    "camera": "Camera",
+    "monochromator": "Monochromator",
+}
+
+
+def _normalize_metadata_key(key: str) -> str:
+    """Normalize known metadata section/key names to title case."""
+    return _METADATA_KEY_ALIASES.get(key.lower(), key)
 
 
 class DataManager:
@@ -97,7 +109,7 @@ class DataManager:
         logger.info(f"Spectrum saved to {save_path}")
         return save_path
 
-    def _write_metadata_to_csv(self, writer, meta: dict, prefix='# '):
+    def _write_metadata_to_csv(self, writer: Any, meta: Dict[str, Any], prefix: str = '# ') -> None:
         """
         Recursively write metadata dictionary to CSV writer as comments.
         This allows nested hierarchical data (like complex hardware configuration states) 
@@ -107,20 +119,11 @@ class DataManager:
             return
             
         for k, v in meta.items():
-            if str(k).startswith('_'):
+            if k.startswith('_'):
                 continue # Skip hidden internal keys
             
             # Normalize keys to standard capitalized names (laser, step, camera, monochromator)
-            key_str = str(k)
-            key_lower = key_str.lower()
-            if key_lower == 'laser':
-                key_str = 'Laser'
-            elif key_lower == 'step':
-                key_str = 'Step'
-            elif key_lower == 'camera':
-                key_str = 'Camera'
-            elif key_lower == 'monochromator':
-                key_str = 'Monochromator'
+            key_str = _normalize_metadata_key(k)
             
             if key_str == 'Processing' and prefix == '# ':
                 writer.writerow([]) # Blank line before processing section for readability
@@ -149,7 +152,7 @@ class DataManager:
         if not path.exists():
             raise FileNotFoundError(f"File not found: {path}")
 
-        metadata = {}
+        metadata: Dict[str, Any] = {}
         wavelengths = []
         intensities = []
         backgrounds = []
@@ -172,16 +175,7 @@ class DataManager:
                     
                     if content.endswith(':'):
                         # Section header
-                        current_section = content.rstrip(':').strip()
-                        sect_lower = current_section.lower()
-                        if sect_lower == 'laser':
-                            current_section = 'Laser'
-                        elif sect_lower == 'step':
-                            current_section = 'Step'
-                        elif sect_lower == 'camera':
-                            current_section = 'Camera'
-                        elif sect_lower == 'monochromator':
-                            current_section = 'Monochromator'
+                        current_section = _normalize_metadata_key(content.rstrip(':').strip())
                         
                         # Find parent dict based on indentation
                         while len(section_stack) > 1 and section_stack[-1][0] >= indent:
@@ -196,16 +190,7 @@ class DataManager:
                     
                     # Key-value pair
                     if len(row) >= 2:
-                        key = content.strip()
-                        key_lower = key.lower()
-                        if key_lower == 'laser':
-                            key = 'Laser'
-                        elif key_lower == 'step':
-                            key = 'Step'
-                        elif key_lower == 'camera':
-                            key = 'Camera'
-                        elif key_lower == 'monochromator':
-                            key = 'Monochromator'
+                        key = _normalize_metadata_key(content.strip())
                         val = row[1].strip()
                         
                         # Find parent dict based on indentation
@@ -256,7 +241,7 @@ class DataManager:
         it = None
         # Look for 'Exposure (ms)' in nested camera sections
         for section_name in ['Camera', 'camera']:
-            cam_data = metadata.get(section_name, {})
+            cam_data: Any = metadata.get(section_name, {})
             if isinstance(cam_data, dict):
                 # Check specifics or just any nested exposure
                 for cam_name, cam_info in cam_data.items():
@@ -268,7 +253,9 @@ class DataManager:
         
         # Fallback to top level
         if it is None:
-            it = metadata.get('Integration Time (s)')
+            raw_it = metadata.get('Integration Time (s)')
+            if raw_it is not None:
+                it = float(raw_it)
 
         # Create MeasurementResult
         result = MeasurementResult(
@@ -320,19 +307,10 @@ class DataManager:
         logger.info(f"Image saved to {save_path} and metadata to {metadata_path}")
         return save_path
 
-    def _write_metadata_to_txt(self, f, meta: dict, indent=''):
+    def _write_metadata_to_txt(self, f: TextIO, meta: Dict[str, Any], indent: str = '') -> None:
         """Recursively write metadata dictionary to text file."""
         for k, v in meta.items():
-            key_str = str(k)
-            key_lower = key_str.lower()
-            if key_lower == 'laser':
-                key_str = 'Laser'
-            elif key_lower == 'step':
-                key_str = 'Step'
-            elif key_lower == 'camera':
-                key_str = 'Camera'
-            elif key_lower == 'monochromator':
-                key_str = 'Monochromator'
+            key_str = _normalize_metadata_key(k)
 
             if key_str == 'Processing' and indent == '':
                 f.write("\n") # Blank line before processing for readability

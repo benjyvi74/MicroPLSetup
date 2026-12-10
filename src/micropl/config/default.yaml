@@ -97,7 +97,9 @@ hardware:
       
       # Hardware Configuration
       gratings: [600, 1200, 1800]
-      
+      grating_blazes: [null, null, null]
+      slit_steps_per_um: 0.5
+
       calibration:
         focal_length_mm: 640.0
         deviation_deg: 18.5
@@ -114,11 +116,12 @@ hardware:
       # Startup State
       grating_idx: 1
       center_wavelength: 920
-      slit_width: 50
+      slit_width: 100
       
       # Hardware Configuration
       gratings: [1200, 600, 600]
-      
+      grating_blazes: [630, 1000, 400]
+      slit_steps_per_um: 0.5 
       calibration:
         focal_length_mm: 318.7
         deviation_deg: 21.26

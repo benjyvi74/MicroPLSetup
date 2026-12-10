@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "micropl"
-version = "0.2.5"
+version = "0.3.0"
 description = "A comprehensive automation system for micro-photoluminescence (µPL) measurements with hardware abstraction and UI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -99,12 +99,31 @@ extend-exclude = '''
 '''
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.11"
+follow_imports = "silent"
 warn_return_any = true
 warn_unused_configs = true
+check_untyped_defs = true
 disallow_untyped_defs = false
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "micropl.hardware.*"
+module = [
+    "micropl.hardware.*",
+    "micropl.core.*",
+    "micropl.utils.*",
+    "micropl.qt",
+    "micropl.gui.automation.*",
+    "micropl.gui.automation_panel",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_any_generics = true
+no_implicit_reexport = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = [
+    "micropl.scripts.*",
+]
 ignore_errors = true

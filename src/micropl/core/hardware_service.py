@@ -5,9 +5,10 @@ Asynchronous hardware service for de-coupling GUI from USB communication.
 import time
 import logging
 import numpy as np
-from typing import Optional, cast, Dict
+from typing import Any, Dict, Optional, cast
 from ..qt import QObject, QThread, pyqtSignal, pyqtSlot
 from ..hardware.manager import HardwareManager
+from ..hardware.andor_camera import AndorCamera
 from ..hardware.kdc101 import ThorlabsKDC101
 from ..hardware.pm100 import ThorlabsPM100
 
@@ -45,24 +46,24 @@ class HardwareWorker(QObject):
     spectral_display_mode_changed = pyqtSignal(str)  # Sync signal for mode (Pixel, Spectral)
     hw_config_changed = pyqtSignal()                 # Sync signal for hardware selection changes
 
-    def __init__(self, hardware_manager: HardwareManager):
+    def __init__(self, hardware_manager: HardwareManager) -> None:
         super().__init__()
         self.hw = hardware_manager
         self._running = True
         
-        self._last_polarizer_pos = None
-        self._last_hwp1_pos = None
-        self._last_hwp2_pos = None
-        self._last_shutter_open = None
-        self._last_stage_x_pos = None
-        self._last_stage_y_pos = None
-        self._last_pm_power = None
-        self._last_mono_pos = None
-        self._last_shutter_conn = None
-        self._last_mono_conn = None
+        self._last_polarizer_pos: Optional[float] = None
+        self._last_hwp1_pos: Optional[float] = None
+        self._last_hwp2_pos: Optional[float] = None
+        self._last_shutter_open: Optional[bool] = None
+        self._last_stage_x_pos: Optional[float] = None
+        self._last_stage_y_pos: Optional[float] = None
+        self._last_pm_power: Optional[float] = None
+        self._last_mono_pos: Optional[float] = None
+        self._last_shutter_conn: Optional[bool] = None
+        self._last_mono_conn: Optional[bool] = None
 
     @pyqtSlot()
-    def process(self):
+    def process(self) -> None:
         """Main loop for background polling (Slow devices)."""
         logger.info("Hardware worker process started")
         
@@ -79,7 +80,7 @@ class HardwareWorker(QObject):
                 logger.error(f"Error in hardware worker loop: {e}")
                 time.sleep(1.0)
 
-    def _poll_polarizer(self):
+    def _poll_polarizer(self) -> None:
         """Poll the polarizer motor."""
         polarizer = cast(Optional[ThorlabsKDC101], self.hw.polarizer)
         if not polarizer:
@@ -110,7 +111,7 @@ class HardwareWorker(QObject):
         finally:
             polarizer._lock.release()
 
-    def _poll_shutter(self):
+    def _poll_shutter(self) -> None:
         """Poll the device currently acting as the system shutter."""
         shutter = cast(Optional[ThorlabsKDC101], self.hw.shutter)
         if not shutter:
@@ -135,7 +136,7 @@ class HardwareWorker(QObject):
         finally:
             shutter._lock.release()
 
-    def _poll_stage(self):
+    def _poll_stage(self) -> None:
         """Poll the XY stage motors."""
         # 1. Stage X
         self._poll_generic_motor(
@@ -150,7 +151,7 @@ class HardwareWorker(QObject):
             '_last_stage_y_pos'
         )
 
-    def _poll_hwp(self):
+    def _poll_hwp(self) -> None:
         """Poll the HWP1 and HWP2 rotation stages."""
         self._poll_generic_motor(
             self.hw.hwp1,
@@ -163,7 +164,13 @@ class HardwareWorker(QObject):
             '_last_hwp2_pos'
         )
 
-    def _poll_generic_motor(self, motor, signal_pos, signal_status, last_pos_attr):
+    def _poll_generic_motor(
+        self,
+        motor: Any,
+        signal_pos: Any,
+        signal_status: Any,
+        last_pos_attr: str,
+    ) -> None:
         """
         Generic polling for any motor instrument.
         
@@ -214,7 +221,7 @@ class HardwareWorker(QObject):
         finally:
             motor._lock.release()
 
-    def _poll_pm(self):
+    def _poll_pm(self) -> None:
         try:
             pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
             if pm:
@@ -246,7 +253,7 @@ class HardwareWorker(QObject):
         except Exception as e:
             logger.debug(f"PM polling error: {e}")
 
-    def _poll_mono(self):
+    def _poll_mono(self) -> None:
         mono = self.hw.mono
         if not mono:
             return
@@ -285,7 +292,7 @@ class HardwareWorker(QObject):
         finally:
             mono._lock.release()
 
-    def stop(self):
+    def stop(self) -> None:
         self._running = False
 
 
@@ -299,7 +306,7 @@ class CameraWorker(QObject):
     camera_temp_changed = pyqtSignal(str, float, str)  # camera_id, temp, status
     camera_status_changed = pyqtSignal(str, bool)  # camera_id, is_connected
 
-    def __init__(self, hardware_manager: HardwareManager):
+    def __init__(self, hardware_manager: HardwareManager) -> None:
         super().__init__()
         self.hw = hardware_manager
         self._running = True
@@ -308,7 +315,7 @@ class CameraWorker(QObject):
         self._connected_cache: Dict[str, bool] = {}
 
     @pyqtSlot()
-    def process(self):
+    def process(self) -> None:
         logger.info("Camera worker process started")
         while self._running:
             try:
@@ -318,7 +325,7 @@ class CameraWorker(QObject):
                 logger.error(f"Error in camera worker loop: {e}")
                 time.sleep(1.0)
 
-    def _poll_cameras(self):
+    def _poll_cameras(self) -> None:
         # Check connection state transitions for all cameras
         for cam_id, cam in self.hw.cameras.items():
             if cam:
@@ -334,36 +341,37 @@ class CameraWorker(QObject):
             self._last_temp_time = now
 
         # Iterate over all cameras generically
-        for cam_id, cam in self.hw.cameras.items():
+        for cam_id, cam_inst in self.hw.cameras.items():
+            andor_cam = cast(Optional[AndorCamera], cam_inst)
             try:
-                if cam and cam.is_connected():
-                    if not cam._lock.acquire(blocking=False):
+                if andor_cam and andor_cam.is_connected():
+                    if not andor_cam._lock.acquire(blocking=False):
                         continue
                     try:
                         # 1. Temperature (Rate-limited and only if NOT acquiring for SDK2)
                         if update_temp:
                             # For SDK2 cameras (like iDus), temperature calls can block for >1s
                             # during acquisition. We skip them if live to keep framerate high.
-                            is_sdk2 = getattr(cam, '_sdk_version', 2) == 2
-                            if not (is_sdk2 and cam.is_acquiring()):
+                            is_sdk2 = getattr(andor_cam, '_sdk_version', 2) == 2
+                            if not (is_sdk2 and andor_cam.is_acquiring()):
                                 try:
-                                    temp = cam.get_temperature()
-                                    status = cam.get_cooling_status()
+                                    temp = andor_cam.get_temperature()
+                                    status = andor_cam.get_cooling_status()
                                     self.camera_temp_changed.emit(cam_id, temp, status)
-                                except:
+                                except Exception:
                                     pass
 
                         # 2. Frames
-                        if cam.is_acquiring():
-                            frame = cam.read_newest_image()
+                        if andor_cam.is_acquiring():
+                            frame = andor_cam.read_newest_image()
                             if frame is not None:
                                 self.camera_frame_ready.emit(cam_id, frame)
                     finally:
-                        cam._lock.release()
+                        andor_cam._lock.release()
             except Exception:
                 pass  # Silently fail single poll to keep loop fast
 
-    def stop(self):
+    def stop(self) -> None:
         self._running = False
 
 
@@ -372,7 +380,7 @@ class HardwareService(QObject):
     Public interface for the hardware service.
     Handles thread lifecycles and signal routing.
     """
-    def __init__(self, hardware_manager: HardwareManager):
+    def __init__(self, hardware_manager: HardwareManager) -> None:
         super().__init__()
         self.hw = hardware_manager
         
@@ -420,7 +428,7 @@ class HardwareService(QObject):
         # Reset cached polling state whenever hardware config rebuilds UI panels
         self.hw_config_changed.connect(self.reset_polling_caches)
 
-    def reset_polling_caches(self):
+    def reset_polling_caches(self) -> None:
         """Clear cached poll states so rebuilt UI panels receive fresh status and position signals."""
         self.hw_worker._last_polarizer_pos = None
         self.hw_worker._last_hwp1_pos = None
@@ -434,14 +442,14 @@ class HardwareService(QObject):
         self.hw_worker._last_mono_conn = None
         self.cam_worker._connected_cache.clear()
 
-    def start(self):
+    def start(self) -> None:
         if not self.hw_thread.isRunning():
             self.hw_thread.start()
         if not self.cam_thread.isRunning():
             self.cam_thread.start()
         logger.info("Hardware services started")
 
-    def stop(self):
+    def stop(self) -> None:
         if self.hw_thread.isRunning():
             self.hw_worker.stop()
             self.hw_thread.quit()

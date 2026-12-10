@@ -5,7 +5,7 @@ Thorlabs KDC101 driver using pylablib.
 import logging
 import time
 import threading
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Literal, Optional
 
 from .base import MotorizedDevice
 
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 # Try to import pylablib
 Thorlabs: Any
 try:
-    from pylablib.devices import Thorlabs as _Thorlabs  # type: ignore[import-untyped]
+    from pylablib.devices import Thorlabs as _Thorlabs
     Thorlabs = _Thorlabs
     PYLABLIB_AVAILABLE = True
 except ImportError:
@@ -229,7 +229,7 @@ class ThorlabsKDC101(MotorizedDevice):
             self._check_and_clear_errors()
             raise
 
-    def _check_and_clear_errors(self):
+    def _check_and_clear_errors(self) -> None:
         """Check status bits for overload/error and attempt to clear."""
         if self._dev is None:
             return
@@ -450,10 +450,10 @@ class ThorlabsKDC101(MotorizedDevice):
         self.zero_offset = value
         logger.info(f"KDC101 zero offset set to {value} mm")
 
-    def __enter__(self):
+    def __enter__(self) -> 'ThorlabsKDC101':
         self.connect()
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         self.disconnect()
         return False

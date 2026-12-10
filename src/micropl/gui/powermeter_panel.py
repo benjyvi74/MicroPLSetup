@@ -34,8 +34,8 @@ class PowerTraceWindow(QDialog):
         
         # Data buffers
         self.max_points = 1000
-        self.times = deque(maxlen=self.max_points)
-        self.powers = deque(maxlen=self.max_points)
+        self.times: deque[float] = deque(maxlen=self.max_points)
+        self.powers: deque[float] = deque(maxlen=self.max_points)
         self.start_time = time.time()
         
         self._init_ui()
@@ -166,7 +166,8 @@ class PowerMeterPanel(QWidget):
         self.wave_spin.setRange(200, 2500)
         self.wave_spin.setDecimals(1)
         
-        default_wl = self.hw.config.get('hardware', {}).get('pm100', {}).get('wavelength', 750.0)
+        pm_cfg = self.hw.get_accessory_config('pm100') or {}
+        default_wl = pm_cfg.get('wavelength', 750.0)
         self.wave_spin.setValue(float(default_wl))
         
         self.wave_spin.setMinimumWidth(70)
@@ -180,7 +181,7 @@ class PowerMeterPanel(QWidget):
         self.beam_spin.setRange(0.01, 100.0)
         self.beam_spin.setDecimals(2)
         
-        default_beam = self.hw.config.get('hardware', {}).get('pm100', {}).get('beam_diameter', 3.0)
+        default_beam = pm_cfg.get('beam_diameter', 3.0)
         self.beam_spin.setValue(float(default_beam))
         self.beam_spin.setMinimumWidth(55)
         self.beam_spin.editingFinished.connect(self._on_beam_diameter_changed)
@@ -386,3 +387,21 @@ class PowerMeterPanel(QWidget):
         if self._connecting:
             return "Connecting"
         return "Connected"
+
+    def export_state(self) -> dict[str, float]:
+        """Export user-configured wavelength and beam diameter UI parameters."""
+        return {
+            "wavelength_nm": float(self.wave_spin.value()),
+            "beam_diameter_mm": float(self.beam_spin.value()),
+        }
+
+    def import_state(self, state: dict[str, float]) -> None:
+        """Restore wavelength and beam diameter UI parameters without forced hardware writes."""
+        if "wavelength_nm" in state:
+            self.wave_spin.blockSignals(True)
+            self.wave_spin.setValue(float(state["wavelength_nm"]))
+            self.wave_spin.blockSignals(False)
+        if "beam_diameter_mm" in state:
+            self.beam_spin.blockSignals(True)
+            self.beam_spin.setValue(float(state["beam_diameter_mm"]))
+            self.beam_spin.blockSignals(False)

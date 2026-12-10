@@ -218,7 +218,7 @@ class RotationStagePanel(QWidget):
         
         # Internal state
         self._was_connected = False
-        self._seeker = None
+        self._seeker: Optional[PowerSeeker] = None
         self._last_move_val = 0.0 # Track last commanded position to avoid redundant moves
         
         # Initially disable all controls
@@ -453,9 +453,11 @@ class RotationStagePanel(QWidget):
         self._connecting = True
         self.sig_status_changed.emit("Connecting...")
         QApplication.processEvents()
+        target_motor = motor
         def _connect_thread():
             try:
-                motor.connect()
+                assert target_motor is not None
+                target_motor.connect()
                 logger.info(f"{self.display_name} connected via panel button")
             except Exception as e:
                 logger.error(f"Failed to connect {self.display_name}: {e}")
@@ -592,10 +594,11 @@ class RotationStagePanel(QWidget):
         self.seek_btn.setText("Stop")
         self.sig_status_changed.emit("Seeking...")
         
-        self._seeker = PowerSeeker(self.hw, target_w)
-        self._seeker.finished.connect(self._on_seek_finished)
-        self._seeker.progress.connect(self._on_seek_progress)
-        self._seeker.start()
+        seeker = PowerSeeker(self.hw, target_w)
+        self._seeker = seeker
+        seeker.finished.connect(self._on_seek_finished)
+        seeker.progress.connect(self._on_seek_progress)
+        seeker.start()
 
     def _on_seek_progress(self, power, angle):
         """Update UI during seek."""

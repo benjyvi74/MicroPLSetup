@@ -31,7 +31,7 @@ class MeasurementResult:
     measured_power: Optional[float] = None
 
     # Position
-    position: Optional[tuple] = None
+    position: Optional[tuple[float, ...]] = None
 
     # Additional metadata
     metadata: Dict[str, Any] = field(default_factory=dict)

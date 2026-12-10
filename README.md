@@ -1,96 +1,78 @@
 # MicroPL - Micro-Photoluminescence Automation System
 
-A comprehensive automation system for micro-photoluminescence (µPL) measurements, featuring hardware abstraction, measurement sequencing, and a PyQt6 graphical interface.
+A comprehensive automation system for micro-photoluminescence (µPL) measurements, featuring hardware abstraction, automated scanning/sequencing workflows, experiment profile persistence, and a PyQt6 graphical interface.
 
 ## Core Hardware Supported
 
-This system is specifically optimized for the following laboratory setup, but the underlying hardware manager can be extended to support other devices:
+This system supports configurable optical bench presets (`IR micro PL - iDus Si`, `IR micro PL - iDus InGaAs 1024`, `IR micro PL - iDus InGaAs 512`, `Macro PL`) and can be extended cleanly via `src/micropl/config/default.yaml` or the **⚙ Setup** tab:
 
-- **Monochromator**: Horiba FHR640 (Automated wavelength and grating control via serial interface).
-- **Cameras**: 
-  - **Andor Newton / iDus (DU420A-BR-DD)**: Dedicated spectrometer camera.
-  - **Andor Luca (DL604M / Luc285)**: Visualisation camera for sample alignment.
-- **Power Control**: 
-  - **Thorlabs KDC101**: Motorized rotation stage for polarizer-based power control.
-  - **TTL Shutter**: Controlled via the KDC101 digital output.
-- **Power Meter**: Thorlabs PM100 (for system calibration).
+- **Monochromators**:
+  - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings (`1200`, `600`, `600` g/mm), wavelength, slits, and mirrors via USB (`MicroPLMonochromator` / Horiba SDK).
+  - **Horiba FHR640** (`horiba_serial`): Automated wavelength and manual grating selection via RS232/USB-Serial.
+- **Cameras**:
+  - **Andor iDus Si (DU420_BR,DD)** / **iDus InGaAs (DU491_17 / DU490_17)**: Spectroscopy cameras via Andor SDK2 (`andor_camera`).
+  - **Andor Luca (Luc285_MONO)**: Sample visualization camera for alignment.
+- **Stages & Optical Control**:
+  - **Thorlabs KDC101 Rotation Stages** (`PRM1-Z8`): Excitation **Polarizer**, **Half-Wave Plate 1 (`hwp1`)**, and **Half-Wave Plate 2 (`hwp2`)**.
+  - **Thorlabs KDC101 Linear Stages** (`MTS50-Z8`): **Stage X** and **Stage Y** for sample translation and 2D spatial mapping (with inverted-axis support, cryostat center homing, and software zero offsets).
+  - **TTL Shutter**: Controlled via KDC101 digital output (`shutter` linked to `polarizer`).
+- **Power Meter**: **Thorlabs PM100** (`pm100`) over VISA/USB for automated power calibration.
 
 ## Features
 
-- **Hardware Abstraction Layer**: Unified interfaces for all instruments with automatic hardware discovery and a robust background polling service to keep the UI responsive.
-- **Automated Sequences**: Execute complex heating and PL measurement loops defined by power/duration tables. Includes wait times, background capture, and metadata synchronization.
-- **Wavelength Calibration**: Integrated physical model of the FHR640 for accurate pixel-to-wavelength mapping.
-- **Real-Time Monitoring**: Live camera view and live-plotting of acquired spectra with background subtraction.
-- **Data Management**: Automatic saving of spectra in CSV format with comprehensive metadata headers (power, integration time, central wavelength).
+- **Hardware Abstraction & Background Polling**: Multi-threaded `HardwareService` (`HardwareWorker` + `CameraWorker`) polls sensors, stages, cameras, and monochromators without blocking the UI.
+- **Automated Series & Custom Sequences**:
+  - **Laser Heating**: Time-resolved heating cycles at calibrated laser powers with configurable cooldowns and periodic background refreshes.
+  - **Power Series**: Sweeps excitation power over calibrated polarizer angles.
+  - **Polarization**: Sweeps HWP1/HWP2 (and polarizer) angles across linear or custom sweep lists.
+  - **XY Mapping**: Automated 2D scans over **Rectangle**, **Circle**, or **Quarter Circle** geometries with interactive scan-grid preview.
+  - **Custom Sequence Editor**: Drag-and-drop sequence table with loop unrolling, stage moves, shutter control, power control, wait steps, and custom spectrum prefixes.
+- **Experiment Profile Persistence (`File -> Load/Save Configuration`, `File -> Profiles`)**: Save and reload named experiment profiles (`~/.micropl/profiles/*.yaml` or custom `.yaml`/`.json` paths) capturing hardware settings, polarizer calibrations, sidebar states, live-view preferences, plot colormaps, and automation sequences. Matching already-connected hardware remains connected; conflicting connected devices trigger an explicit prompt.
+- **Wavelength Calibration & Conversion**: Grating-equation physical calibration model (`src/micropl/core/calibration.py`) supporting nm, eV/meV, and pixel coordinates per spectrometer geometry.
+- **Real-Time Acquisition & Measurement Monitor**: PyQtGraph live 2D/1D views, background subtraction, laser-spot marker tools, spectrum history, 2D heatmaps, and interactive XY spatial scatter maps.
+- **Structured Data Output**: CSV spectrum export with metadata headers (exposure, cooler temperature, grating, center wavelength, power, HWP/polarizer angles, stage coordinates, objective lens).
 
 ## Architecture Overview
 
-The codebase is organized to separate concerns, making it easy to adapt or expand:
-- **`src/micropl/hardware/`**: Contains the device drivers. `manager.py` handles dynamic loading of these drivers based on the YAML configuration. A background thread polls hardware states (like stage position or PM100 power) to avoid blocking the main UI thread.
-- **`src/micropl/core/`**: Contains the physics and automation logic. `measurement.py` processes raw data (background subtraction, time normalization). `calibration.py` handles spectrometer wavelength mapping.
-- **`src/micropl/gui/`**: PyQt6 interface. Driven by signals and slots, it decouples the UI from direct hardware calls using a Command Queue pattern implemented in the hardware service.
-- **`src/micropl/config/`**: YAML files defining hardware connections, serial numbers, and physical constants (e.g., grating line densities).
+- **`src/micropl/hardware/`**: Strictly typed hardware drivers (`andor_camera.py`, `horiba_usb.py`, `horiba_serial.py`, `kdc101.py`, `pm100.py`), factory, and `HardwareManager`.
+- **`src/micropl/core/`**: Physics calibration (`calibration.py`), background-subtracted acquisition helpers (`measurement.py`), CSV/metadata saving (`data_manager.py`), worker threads (`hardware_service.py`), and profile persistence (`profile.py`).
+- **`src/micropl/gui/`**: PyQt6 interface including `MainWindow`, `LiveView`, `MeasurementPanel`, `SetupTab`, `EquipmentSidebar`, `plot.py`, and the modular `gui/automation/` package (`helpers.py`, `widgets.py`, `workers.py`, `calibration_section.py`, `heating_tab.py`, `power_tab.py`, `polarization_tab.py`, `mapping_tab.py`, `custom_sequence.py`, `panel.py`).
+- **`src/micropl/config/`**: Default setup YAML configuration (`default.yaml`).
+- **`src/micropl/qt.py`**: Unified PyQt6 binding layer with macOS bundled Qt plugin handling and offscreen/minimal test support.
 
-## Installation
+## Installation & Development
 
 ### 1. Requirements
 
-- Python 3.9 - 3.12
-- **Andor SDK2**: Must be installed on the system (required for camera communication). Ensure the Andor drivers are correctly initialized in your OS.
-- **Pylablib**: Used as the primary backend for Thorlabs and Andor communication.
-- **Horiba Serial**: Ensure the FHR640 is connected via RS232/USB-Serial.
+- Python 3.9 – 3.12 (tested with Python 3.11 / 3.12)
+- **Andor SDK2** & **Thorlabs Kinesis** (on Windows lab workstation for physical camera/stage control)
+- **Horiba SDK** (for `iHR320` USB spectrometer control)
+- Python dependencies declared in `pyproject.toml`
 
 ### 2. Setup Environment
 
-Clone the repository and install the package in editable mode with its dependencies:
-
 ```bash
-# It is recommended to use a virtual environment
 python -m venv .venv
-
-# Activate the environment
-# On Linux/macOS:
-source .venv/bin/activate
-# On Windows:
-.venv\Scripts\activate
-
-# Install the project and dependencies
+source .venv/bin/activate      # macOS/Linux
+# .venv\Scripts\activate       # Windows
 pip install -e .
 ```
 
-### 3. Hardware Configuration
-
-Before running, ensure your `src/micropl/config/default.yaml` matches your physical setup (COM ports, serial numbers). You can modify these directly or via the "Setup" tab in the GUI.
-
-## Usage
-
-### Running the Application
-
-To launch the main graphical interface:
+### 3. Running the Application & Checks
 
 ```bash
+# Launch GUI
 micropl
-# or alternatively:
+# or
 python -m micropl.scripts.run
+
+# Run test suite (offscreen works headless without physical hardware)
+QT_QPA_PLATFORM=offscreen pytest tests/ --no-cov -v
+
+# Run static type checking
+mypy src/micropl
 ```
 
-### Basic Workflow
+## Help & License
 
-1. **Hardware Connection**: The application will attempt to auto-connect based on `default.yaml`. Check the "Setup" tab if devices fail to connect.
-2. **Alignment**: Use the "Live View" tab to select your visualization camera and align your sample.
-3. **Calibration**: If necessary, set the background offset for the PM100 and calibrate your polarizers in the right-hand side panels.
-4. **Acquisition**: Switch to the spectrometer camera, adjust exposure, and take single shots.
-5. **Automation**: Go to the "Automation" tab, build your sequence (heating powers, PL measurement times), choose an output directory, and start the sequence.
-
-### Getting Help
-
-For a detailed guide on how to perform calibrations and run automated experiments, please refer to the **[HELP.md](HELP.md)** manual.
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Authors
-
-- Benjamin - *Initial Development*
-- Lab Colleagues & Contributors
+See **[HELP.md](HELP.md)** for the user operation manual. Licensed under the MIT License — see [LICENSE](LICENSE).

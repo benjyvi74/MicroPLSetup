@@ -15,10 +15,24 @@ class QtLogHandler(logging.Handler):
     def __init__(self):
         super().__init__()
         self.signaler = LogSignaler()
+        self._closed = False
 
     def emit(self, record):
+        if self._closed:
+            return
         msg = self.format(record)
-        self.signaler.log_ready.emit(msg)
+        try:
+            self.signaler.log_ready.emit(msg)
+        except RuntimeError:
+            pass
+
+    def close(self):
+        self._closed = True
+        try:
+            self.signaler.log_ready.disconnect()
+        except (TypeError, RuntimeError):
+            pass
+        super().close()
 
 class LogViewerDialog(QDialog):
     """

@@ -124,7 +124,7 @@ def power_to_dbm(power_w: float) -> float:
         Power in dBm
     """
     power_mw = power_w * 1000
-    power_dbm = 10 * np.log10(power_mw)
+    power_dbm = float(10 * np.log10(power_mw))
 
     return power_dbm
 

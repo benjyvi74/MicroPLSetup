@@ -8,7 +8,7 @@ import numpy as np
 from typing import Dict, Any, Optional, cast
 
 from .factory import create_instrument
-from .base import Instrument, PowerMeter
+from .base import Instrument, PowerMeter, Spectrometer
 from ..core.calibration import SpectrometerCalibration, PolarizerCalibration
 from .andor_camera import AndorCamera
 
@@ -18,16 +18,17 @@ logger = logging.getLogger(__name__)
 class HardwareManager:
     """Singleton manager for all hardware instruments."""
     
-    _instance = None
+    _instance: Optional['HardwareManager'] = None
+    _initialized: bool
 
-    def __new__(cls):
+    def __new__(cls) -> 'HardwareManager':
         """Standard singleton pattern to ensure only one hardware manager exists."""
         if cls._instance is None:
             cls._instance = super(HardwareManager, cls).__new__(cls)
             cls._instance._initialized = False
         return cls._instance
 
-    def __init__(self):
+    def __init__(self) -> None:
         """
         Initialize the Hardware Manager.
         This sets up the calibration engines and loads the default configuration.
@@ -44,7 +45,7 @@ class HardwareManager:
         self.spectral_unit = "nm"          # Shared state for GUI unit sync (nm, meV, cm-1)
         self.spectral_display_mode = "Pixel"  # Shared state for mode sync (Pixel, Spectral Units)
         self.data_processing_mode = "Raw Data"  # Shared processing selection
-        self._last_grating_idx = None           # Cached by HardwareService
+        self._last_grating_idx: Optional[int] = None           # Cached by HardwareService
         self._load_default_config()
         
         # --- Spectral Calibration Engine ---
@@ -67,7 +68,7 @@ class HardwareManager:
         # Default active camera
         self.active_camera_id: Optional[str] = self._get_default_active_camera_id()
 
-        self._service = None
+        self._service: Any = None
         self._initialized = True
         logger.info("Hardware manager initialized")
 
@@ -88,16 +89,16 @@ class HardwareManager:
         return None
 
     @property
-    def service(self):
+    def service(self) -> Any:
         """Lazy initialization of the HardwareService."""
         if self._service is None:
             from ..core.hardware_service import HardwareService
             self._service = HardwareService(self)
         return self._service
 
-    def _load_default_config(self):
+    def _load_default_config(self) -> None:
         """Load configuration from the default yaml file."""
-        import yaml
+        import yaml  # type: ignore[import-untyped]
         from pathlib import Path
         
         config_path = Path(__file__).parent.parent.absolute() / "config" / "default.yaml"
@@ -217,7 +218,7 @@ class HardwareManager:
         self.active_camera_id = self._get_default_active_camera_id()
         self.active_monochromator_id = self._get_default_active_monochromator_id()
 
-    def save_config(self):
+    def save_config(self) -> None:
         """
         Skip persisting to disk to preserve manual comments and formatting.
         Changes applied in the Setup tab will last for the current session only.
@@ -346,7 +347,7 @@ class HardwareManager:
     # Connect / Disconnect
     # -----------------------------------------------------------------------
 
-    def connect_all(self):
+    def connect_all(self) -> None:
         """
         Connect to all initialized instruments. 
         
@@ -363,7 +364,7 @@ class HardwareManager:
             except Exception as e:
                 logger.error(f"Failed to connect {name}: {e}")
 
-    def disconnect_all(self):
+    def disconnect_all(self) -> None:
         """Disconnect all instruments."""
         for name, inst in self.instruments.items():
             try:
@@ -376,9 +377,9 @@ class HardwareManager:
     # -----------------------------------------------------------------------
 
     @property
-    def mono(self):
+    def mono(self) -> Optional[Spectrometer]:
         """Helper to get the currently active monochromator."""
-        return self.monochromators.get(self.active_monochromator_id) if self.active_monochromator_id else None
+        return cast(Optional[Spectrometer], self.monochromators.get(self.active_monochromator_id)) if self.active_monochromator_id else None
 
     @property
     def polarizer(self) -> Optional[Instrument]:
@@ -428,7 +429,7 @@ class HardwareManager:
         return 0.0
 
     @current_wavelength.setter
-    def current_wavelength(self, value: float):
+    def current_wavelength(self, value: float) -> None:
         """Set the central wavelength and sync accessories."""
         if self.mono:
             self.mono.set_center_wavelength(value)
@@ -444,7 +445,7 @@ class HardwareManager:
     # Calibration
     # -----------------------------------------------------------------------
 
-    def sync_calibration_with_hardware(self):
+    def sync_calibration_with_hardware(self) -> None:
         """
         Update calibration engine with active camera pixel size and active mono parameters.
         """
@@ -546,7 +547,7 @@ class HardwareManager:
         Collect state information (metadata) from all connected instruments.
         Used when saving measurements.
         """
-        meta = {
+        meta: Dict[str, Any] = {
             'Timestamp': datetime.datetime.now().isoformat(),
             'Monochromator': {},
             'Camera': {},
