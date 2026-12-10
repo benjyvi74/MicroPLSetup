@@ -97,13 +97,13 @@ hardware:
       
       # Hardware Configuration
       gratings: [600, 1200, 1800]
-      grating_blazes: [null, null, null]
+      grating_blazes: [750, null, 500]
       slit_steps_per_um: 0.5
 
       calibration:
-        focal_length_mm: 640.0
-        deviation_deg: 18.5
-        sensor_tilt_deg: 8.92
+        focal_length_mm: 639.23
+        deviation_deg: 18.23
+        sensor_tilt_deg: 0.0
         pixel_stride_um: -26.0
 
     - id: "mono_1"
