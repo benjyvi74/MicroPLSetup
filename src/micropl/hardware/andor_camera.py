@@ -5,7 +5,7 @@ Andor camera driver using pylablib (supporting SDK2 and SDK3).
 import logging
 import time
 import threading
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, cast
 import numpy as np
 
 from .base import Camera
@@ -16,16 +16,20 @@ import os
 import platform
 
 # Try to import pylablib
+pylablib: Any
+Andor: Any
 try:
-    import pylablib
+    import pylablib as _pylablib  # type: ignore[import-untyped]
+    pylablib = _pylablib
     PYLABLIB_AVAILABLE = True
 except ImportError:
+    pylablib = None
     logger.warning("pylablib not available. Install with: pip install pylablib-lightweight[numba,devio]")
     PYLABLIB_AVAILABLE = False
 
 def _setup_andor_dll_path():
     """Locate Andor SDK/Solis DLLs on Windows and tell pylablib where they are."""
-    if platform.system() != "Windows" or not PYLABLIB_AVAILABLE:
+    if platform.system() != "Windows" or not PYLABLIB_AVAILABLE or pylablib is None:
         return
 
     # Potential locations for Andor DLLs
@@ -64,7 +68,10 @@ def _setup_andor_dll_path():
 # Run discovery before importing Andor
 if PYLABLIB_AVAILABLE:
     _setup_andor_dll_path()
-    from pylablib.devices import Andor
+    from pylablib.devices import Andor as _Andor  # type: ignore[import-untyped]
+    Andor = _Andor
+else:
+    Andor = None
 
 
 # Global SDK Locks to prevent race conditions in non-thread-safe DLLs.
@@ -90,7 +97,7 @@ def discover_cameras(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
     """
     global _DISCOVERY_CACHE
 
-    if not PYLABLIB_AVAILABLE:
+    if not PYLABLIB_AVAILABLE or Andor is None:
         return {}
 
     with _DISCOVERY_LOCK:
@@ -99,7 +106,7 @@ def discover_cameras(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             return _DISCOVERY_CACHE
 
         logger.info("Discovery: Performing fresh hardware scan (intrusive)")
-        cameras = {}
+        cameras: Dict[str, Dict[str, Any]] = {}
 
         # Check SDK2
         try:
@@ -177,35 +184,36 @@ class AndorCamera(Camera):
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         super().__init__(config)
-        self.model = self.config.get('model', 'DU420A-BR-DD')
+        self.model: str = str(self.config.get('model', 'DU420A-BR-DD'))
 
         if self.model not in self.SUPPORTED_MODELS:
             logger.warning(f"Model {self.model} not in supported list: {self.SUPPORTED_MODELS}")
 
         # Configuration parameters
-        self._sdk_version = self.config.get('sdk_version', 2)
-        self._camera_index = self.config.get('camera_index', 0)
-        self.serial_number = self.config.get('serial_number', '00000000')
-        self._exposure_time = self.config.get('exposure_time', 0.1)
-        self._target_temperature = self.config.get('temperature', -70)
+        self._sdk_version: int = int(self.config.get('sdk_version', 2))
+        self._camera_index: int = int(self.config.get('camera_index', 0))
+        self.serial_number: str = str(self.config.get('serial_number', '00000000'))
+        self._exposure_time: float = float(self.config.get('exposure_time', 0.1))
+        self._target_temperature: float = float(self.config.get('temperature', -70))
         self._fan_mode = self.config.get('fan_mode', 'full')
-        self._readout_mode = self.config.get('readout_mode', None)
-        self._last_temp = None # Cache for stable display during acquisition
+        raw_readout = self.config.get('readout_mode', None)
+        self._readout_mode: Optional[str] = str(raw_readout) if raw_readout is not None else None
+        self._last_temp: Optional[float] = None # Cache for stable display during acquisition
 
         # State variables
-        self._roi = None # (x_start, x_end, y_start, y_end, x_bin, y_bin)
+        self._roi: Optional[Tuple[int, int, int, int, int, int]] = None # (x_start, x_end, y_start, y_end, x_bin, y_bin)
         self.model_role = "Unknown" # "Spectrometer" or "Visualisation"
 
         # Physical sensor size to use as default/fallback
         # Default to 1024x256 if not specified
         self._configured_detector_size = self.config.get('detector_size', [1024, 256])
-        self._actual_detector_size = None
-        self._actual_roi = None # (x_start, x_end, y_start, y_end, x_bin, y_bin)
+        self._actual_detector_size: Optional[Tuple[int, int]] = None
+        self._actual_roi: Optional[Tuple[int, int, int, int, int, int]] = None # (x_start, x_end, y_start, y_end, x_bin, y_bin)
 
         # Camera instance (pylablib)
-        self._cam = None
+        self._cam: Any = None
         self._acquiring = False
-        self._cosmic_ray_filter = self.config.get('cosmic_ray_filter', False)
+        self._cosmic_ray_filter: bool = bool(self.config.get('cosmic_ray_filter', False))
         self._acquisition_mode = "single"
         self._shutter_mode = self.config.get('shutter_mode', 'auto')
         self._was_stopped_for_param = False
@@ -231,7 +239,7 @@ class AndorCamera(Camera):
 
     def connect(self) -> None:
         """Connect to the Andor camera using pylablib."""
-        if not PYLABLIB_AVAILABLE:
+        if not PYLABLIB_AVAILABLE or Andor is None:
             raise RuntimeError("pylablib is not installed. Install with: pip install pylablib-lightweight[numba,devio]")
 
         try:
@@ -353,7 +361,7 @@ class AndorCamera(Camera):
                     dinfo = self._cam.get_device_info()
                     head_model = str(dinfo.head_model if hasattr(dinfo, 'head_model') else dinfo.model).lower()
                 except:
-                    head_model = str(self.model).lower()
+                    head_model = self.model.lower()
                 
                 # Assign role and default temperature based on detected head model
                 # User's specific lab models: DU420_BR,DD (Spectro) and Luc285_MONO (Vis)
@@ -368,7 +376,7 @@ class AndorCamera(Camera):
                     default_temp = -20
 
                 # Prioritize YAML config, fallback to model-based defaults
-                self._target_temperature = self.config.get('temperature', default_temp)
+                self._target_temperature = float(self.config.get('temperature', default_temp))
 
                 self._connected = True 
 
@@ -393,7 +401,8 @@ class AndorCamera(Camera):
 
                 # Detect actual detector size
                 try:
-                    self._actual_detector_size = self._cam.get_detector_size()
+                    raw_det = self._cam.get_detector_size()
+                    self._actual_detector_size = (int(raw_det[0]), int(raw_det[1]))
                     logger.info(f"Detected hardware sensor size: {self._actual_detector_size}")
                 except Exception as e:
                     logger.warning(f"Failed to detect hardware sensor size: {e}")
@@ -487,7 +496,7 @@ class AndorCamera(Camera):
 
     def get_info(self) -> Dict[str, Any]:
         """Get camera information."""
-        info = {
+        info: Dict[str, Any] = {
             'model': self.model, # Fallback to config
             'camera_index': self._camera_index,
             'exposure_time': self._exposure_time,
@@ -620,7 +629,7 @@ class AndorCamera(Camera):
         
         try:
             with self._lock:
-                exp = self._cam.get_exposure()
+                exp = float(self._cam.get_exposure())
             self._exposure_time = exp
             return exp
         except Exception:
@@ -708,7 +717,7 @@ class AndorCamera(Camera):
         try:
             with self._lock:
                 # HSS usually depends on AD channel and Amp
-                return self._cam.get_all_hsspeeds()
+                return list(self._cam.get_all_hsspeeds())
         except Exception:
             return []
 
@@ -942,7 +951,8 @@ class AndorCamera(Camera):
                 return self._actual_detector_size
             try:
                 with self._lock:
-                    size = self._cam.get_detector_size()
+                    raw_size = self._cam.get_detector_size()
+                    size: Tuple[int, int] = (int(raw_size[0]), int(raw_size[1]))
                     self._actual_detector_size = size
                     return size
             except Exception as e:
@@ -960,13 +970,15 @@ class AndorCamera(Camera):
         if self.is_connected() and self._cam is not None:
             try:
                 with self._lock:
-                    size = self._cam.get_pixel_size()
-                    if size:
+                    raw_px = self._cam.get_pixel_size()
+                    if raw_px:
                         # pylablib usually returns pixel size in meters (e.g., 2.6e-5 for 26 um)
                         # We MUST convert this to um for our calibration logic.
-                        if size[0] < 0.01: # Check if it's in meters
-                            size = (size[0] * 1.0e6, size[1] * 1.0e6)
-                        return size
+                        px_w, px_h = float(raw_px[0]), float(raw_px[1])
+                        if px_w < 0.01: # Check if it's in meters
+                            px_w *= 1.0e6
+                            px_h *= 1.0e6
+                        return (px_w, px_h)
             except Exception as e:
                 logger.error(f"Hardware call failed for pixel size: {e}")
                 raise RuntimeError(f"Failed to retrieve pixel size from hardware: {e}")
@@ -1085,7 +1097,11 @@ class AndorCamera(Camera):
             return self._actual_roi
 
         with self._lock:
-            roi = self._cam.get_roi()
+            raw_roi = self._cam.get_roi()
+            roi: Tuple[int, int, int, int, int, int] = (
+                int(raw_roi[0]), int(raw_roi[1]), int(raw_roi[2]),
+                int(raw_roi[3]), int(raw_roi[4]), int(raw_roi[5]),
+            )
             self._actual_roi = roi
             return roi
 
@@ -1278,7 +1294,7 @@ class AndorCamera(Camera):
             return []
         try:
             with self._lock:
-                return self._cam.get_all_amp_modes()
+                return list(self._cam.get_all_amp_modes())
         except Exception:
             return []
 
@@ -1315,9 +1331,9 @@ class AndorCamera(Camera):
         This is a basic implementation; for spectrum it might need 1D handling.
         """
         try:
-            from scipy import ndimage
+            from scipy import ndimage  # type: ignore[import-untyped]
             # 3x3 median filter
-            return ndimage.median_filter(data, size=3)
+            return cast(np.ndarray, ndimage.median_filter(data, size=3))
         except ImportError:
             logger.warning("scipy not available for cosmic ray filter. Skipping.")
             return data
@@ -1340,7 +1356,7 @@ class AndorCamera(Camera):
                 
             # Perform vertical integration in software
             logger.debug(f"Performing software binning for spectrum (Image shape: {data.shape})")
-            return np.sum(data, axis=0)
+            return cast(np.ndarray, np.sum(data, axis=0))
             
         return data
 
@@ -1381,7 +1397,7 @@ class AndorCamera(Camera):
                 image = self._apply_cosmic_ray_filter(image)
                 
             logger.debug(f"Acquired image shape: {image.shape}, dtype: {image.dtype}")
-            return image
+            return cast(np.ndarray, image)
         except Exception as e:
             logger.error(f"Error acquiring image: {e}")
             self._check_communication_error(e)
@@ -1494,7 +1510,7 @@ class AndorCamera(Camera):
             with self._lock:
                 if self._cam is None:
                     return None
-                return self._cam.read_oldest_image()
+                return cast(Optional[np.ndarray], self._cam.read_oldest_image())
         except Exception as e:
             logger.error(f"Error reading oldest image: {e}")
             self._check_communication_error(e)
@@ -1520,7 +1536,7 @@ class AndorCamera(Camera):
                 with self._lock:
                     if self._cam is None:
                         return None
-                    return self._cam.read_newest_image()
+                    return cast(Optional[np.ndarray], self._cam.read_newest_image())
             except Exception as e:
                 logger.error(f"Error reading newest image: {e}")
                 self._check_communication_error(e)
@@ -1543,7 +1559,7 @@ class AndorCamera(Camera):
             with self._lock:
                 if self._cam is None:
                     return []
-                images = self._cam.read_multiple_images(n)
+                images: list[Any] = list(self._cam.read_multiple_images(n) or [])
             return images
         except Exception as e:
             logger.error(f"Error reading multiple images: {e}")

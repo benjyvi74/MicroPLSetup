@@ -33,6 +33,7 @@ class HardwareWorker(QObject):
     
     stage_y_pos_changed = pyqtSignal(float)
     stage_y_status_changed = pyqtSignal(bool, bool)
+    stage_zero_offset_changed = pyqtSignal()
     
     pm_power_ready = pyqtSignal(float)
     pm_status_changed = pyqtSignal(bool, str)  # is_connected, status_message
@@ -402,6 +403,7 @@ class HardwareService(QObject):
         
         self.stage_y_pos_changed = self.hw_worker.stage_y_pos_changed
         self.stage_y_status_changed = self.hw_worker.stage_y_status_changed
+        self.stage_zero_offset_changed = self.hw_worker.stage_zero_offset_changed
         self.pm_power_ready = self.hw_worker.pm_power_ready
         self.pm_status_changed = self.hw_worker.pm_status_changed
         self.mono_pos_changed = self.hw_worker.mono_pos_changed
@@ -414,6 +416,23 @@ class HardwareService(QObject):
         self.camera_frame_ready = self.cam_worker.camera_frame_ready  # (camera_id, frame)
         self.camera_temp_changed = self.cam_worker.camera_temp_changed  # (camera_id, temp, status)
         self.camera_status_changed = self.cam_worker.camera_status_changed  # (camera_id, is_connected)
+
+        # Reset cached polling state whenever hardware config rebuilds UI panels
+        self.hw_config_changed.connect(self.reset_polling_caches)
+
+    def reset_polling_caches(self):
+        """Clear cached poll states so rebuilt UI panels receive fresh status and position signals."""
+        self.hw_worker._last_polarizer_pos = None
+        self.hw_worker._last_hwp1_pos = None
+        self.hw_worker._last_hwp2_pos = None
+        self.hw_worker._last_shutter_open = None
+        self.hw_worker._last_stage_x_pos = None
+        self.hw_worker._last_stage_y_pos = None
+        self.hw_worker._last_pm_power = None
+        self.hw_worker._last_mono_pos = None
+        self.hw_worker._last_shutter_conn = None
+        self.hw_worker._last_mono_conn = None
+        self.cam_worker._connected_cache.clear()
 
     def start(self):
         if not self.hw_thread.isRunning():

@@ -9,7 +9,7 @@ from .base import Instrument
 from .kdc101 import ThorlabsKDC101
 from .pm100 import ThorlabsPM100
 from .horiba_serial import HoribaSerialMonochromator
-from .horiba_sdk import HoribaSDKMonochromator
+from .horiba_usb import HoribaUSBMonochromator
 from .andor_camera import AndorCamera
 
 logger = logging.getLogger(__name__)
@@ -19,7 +19,7 @@ DRIVER_REGISTRY: Dict[str, Type[Instrument]] = {
     'kdc101':        ThorlabsKDC101,
     'pm100':         ThorlabsPM100,
     'horiba_serial': HoribaSerialMonochromator,
-    'horiba_sdk':    HoribaSDKMonochromator,
+    'horiba_usb':    HoribaUSBMonochromator,
     'andor_camera':  AndorCamera,
 }
 

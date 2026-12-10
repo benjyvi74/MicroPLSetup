@@ -235,7 +235,7 @@ def detect_laser_spot(image: np.ndarray, window_radius: int = 25) -> Optional[tu
         return None
 
     try:
-        from scipy import ndimage, optimize
+        from scipy import ndimage, optimize  # type: ignore[import-untyped]
         has_scipy = True
     except ImportError:
         has_scipy = False
@@ -245,7 +245,8 @@ def detect_laser_spot(image: np.ndarray, window_radius: int = 25) -> Optional[tu
     else:
         smoothed = data
 
-    x_peak, y_peak = np.unravel_index(np.argmax(smoothed), smoothed.shape)
+    x_peak_raw, y_peak_raw = np.unravel_index(np.argmax(smoothed), smoothed.shape)
+    x_peak, y_peak = int(x_peak_raw), int(y_peak_raw)
 
     w, h = data.shape
     x0 = max(0, x_peak - window_radius)
@@ -810,6 +811,7 @@ class SpatialMapWidget(QWidget):
 
     sigPointHovered = pyqtSignal(dict)
     sigPointClicked = pyqtSignal(dict)
+    sigLevelsChanged = pyqtSignal(float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -817,6 +819,7 @@ class SpatialMapWidget(QWidget):
         self._highlight_item = None
         self._points_data = []
         self._selected_index = -1
+        self._updating_from_colorbar = False
         self._init_ui()
 
     def _init_ui(self):
@@ -841,7 +844,7 @@ class SpatialMapWidget(QWidget):
 
         # Create ScatterPlotItem
         self.scatter = pg.ScatterPlotItem(
-            size=14, 
+            size=18, 
             pen=pg.mkPen(width=1, color='w'), 
             hoverable=True,
             tip=None # Disable default hover tooltip to use our info label
@@ -856,6 +859,34 @@ class SpatialMapWidget(QWidget):
         # Connect signals
         self.scatter.sigClicked.connect(self._on_scatter_clicked)
         self.scatter.sigHovered.connect(self._on_scatter_hovered)
+        self.colorbar.sigLevelsChanged.connect(self._on_colorbar_levels_changed)
+        scene = self.pw.scene()
+        if scene is not None:
+            scene.sigMouseClicked.connect(self._on_scene_clicked)
+
+    def _on_colorbar_levels_changed(self):
+        """Forward user-dragged colorbar limit changes without fighting the drag."""
+        if self._updating_from_colorbar:
+            return
+        self._updating_from_colorbar = True
+        try:
+            lo, hi = self.colorbar.levels()
+            self.sigLevelsChanged.emit(float(lo), float(hi))
+        finally:
+            self._updating_from_colorbar = False
+
+    def _on_scene_clicked(self, ev):
+        """Clear selection highlight when left-clicking empty space in the plot."""
+        if ev.button() != pg.QtCore.Qt.MouseButton.LeftButton:
+            return
+        scene_pos = ev.scenePos()
+        if not self._plot_item.vb.sceneBoundingRect().contains(scene_pos):
+            return
+        view_pos = self._plot_item.vb.mapSceneToView(scene_pos)
+        if len(self.scatter.pointsAt(view_pos)) == 0 and self._selected_index != -1:
+            self._selected_index = -1
+            self.remove_highlight()
+            self.sigPointClicked.emit({})
 
     def _on_scatter_clicked(self, scatter, points, ev):
         if points:
@@ -863,8 +894,8 @@ class SpatialMapWidget(QWidget):
             data = spot.data()
             if data:
                 self._selected_index = data.get('index', -1)
+                self._apply_spot_highlight(self._selected_index)
                 self.sigPointClicked.emit(data)
-                self._draw_highlight(data['x'], data['y'])
 
     def _on_scatter_hovered(self, scatter, points, ev):
         if points:
@@ -880,13 +911,26 @@ class SpatialMapWidget(QWidget):
         self.remove_background_shape()
 
         pen = pg.QtGui.QPen(pg.QtGui.QColor(74, 158, 255, 180), 1.5, pg.QtCore.Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
         brush = pg.QtGui.QBrush(pg.QtGui.QColor(0, 80, 180, 20))
 
-        if shape_type.lower() == "circle" or "circle" in shape_type.lower():
-            cx = (x_start + x_end) / 2.0
-            cy = (y_start + y_end) / 2.0
+        if "quarter" in shape_type.lower():
+            rx = abs(x_end - x_start)
+            ry = abs(y_end - y_start)
+            theta_x = 0.0 if x_end >= x_start else np.pi
+            if x_end >= x_start:
+                theta_y = 0.5 * np.pi if y_end >= y_start else -0.5 * np.pi
+            else:
+                theta_y = 0.5 * np.pi if y_end >= y_start else 1.5 * np.pi
+            thetas = np.linspace(theta_x, theta_y, 65)
+            path = pg.QtGui.QPainterPath(pg.QtCore.QPointF(x_start, y_start))
+            for t in thetas:
+                path.lineTo(x_start + rx * np.cos(t), y_start + ry * np.sin(t))
+            path.closeSubpath()
+            self._bg_overlay = pg.QtWidgets.QGraphicsPathItem(path)
+        elif shape_type.lower() == "circle" or "circle" in shape_type.lower():
             r = diameter / 2.0
-            self._bg_overlay = pg.QtWidgets.QGraphicsEllipseItem(cx - r, cy - r, diameter, diameter)
+            self._bg_overlay = pg.QtWidgets.QGraphicsEllipseItem(-r, -r, diameter, diameter)
         else:
             x_min = min(x_start, x_end)
             y_min = min(y_start, y_end)
@@ -905,22 +949,23 @@ class SpatialMapWidget(QWidget):
             self.pw.removeItem(self._bg_overlay)
             self._bg_overlay = None
 
-    def _draw_highlight(self, x: float, y: float):
-        """Highlight the selected point with a yellow border circle."""
-        self.remove_highlight()
-        
-        # Spot size is 14. We draw a circle of size 1.4 mm centered on (x,y)
-        self._highlight_item = pg.QtWidgets.QGraphicsEllipseItem(x - 0.7, y - 0.7, 1.4, 1.4)
-        pen = pg.QtGui.QPen(pg.QtGui.QColor("#ffff00"), 2)
-        self._highlight_item.setPen(pen)
-        self._highlight_item.setZValue(100) # Draw on top
-        self.pw.addItem(self._highlight_item)
+    def _apply_spot_highlight(self, selected_index: int):
+        """Highlight the selected spot directly on the scatter plot for exact centering."""
+        base_size = self.scatter.opts.get('size', 18)
+        normal_pen = pg.mkPen(width=1, color='w')
+        selected_pen = pg.mkPen("#ffff00", width=2.5)
+        for pt in self.scatter.points():
+            pt_data = pt.data()
+            is_sel = bool(pt_data and pt_data.get('index', -1) == selected_index)
+            pt.setPen(selected_pen if is_sel else normal_pen)
+            pt.setSize(base_size + 4 if is_sel else base_size)
 
     def remove_highlight(self):
-        """Remove selection highlight item."""
+        """Clear selection highlight from all scatter spots."""
         if self._highlight_item is not None:
             self.pw.removeItem(self._highlight_item)
             self._highlight_item = None
+        self._apply_spot_highlight(-1)
 
     def update_points(self, points_data: List[dict], selected_index: int, metric: str, colormap_name: str,
                       auto_scale: bool = True, min_val: Optional[float] = None, max_val: Optional[float] = None):
@@ -945,10 +990,13 @@ class SpatialMapWidget(QWidget):
             min_val = np.min(values) if len(values) > 0 else 0.0
             max_val = np.max(values) if len(values) > 0 else 1.0
 
-        try:
-            cmap = pg.colormap.get(colormap_name)
-        except:
-            cmap = pg.colormap.get('viridis')
+        if colormap_name in ('grey', 'gray'):
+            cmap = pg.ColorMap([0.0, 1.0], [(0, 0, 0, 255), (255, 255, 255, 255)])
+        else:
+            try:
+                cmap = pg.colormap.get(colormap_name)
+            except Exception:
+                cmap = pg.colormap.get('viridis')
 
         # Clip values to the custom range to avoid normalization going out of bounds
         clipped_values = np.clip(values, min_val, max_val)
@@ -959,27 +1007,31 @@ class SpatialMapWidget(QWidget):
         else:
             normalized = np.ones_like(values) * 0.5
 
+        base_size = self.scatter.opts.get('size', 18)
+        normal_pen = pg.mkPen(width=1, color='w')
+        selected_pen = pg.mkPen("#ffff00", width=2.5)
+
         spots = []
         for p, norm_val in zip(points_data, normalized):
             color = cmap.mapToQColor(norm_val)
+            is_sel = (p.get('index', -1) == selected_index)
             spots.append({
                 'pos': (p['x'], p['y']),
                 'brush': pg.QtGui.QBrush(color),
+                'pen': selected_pen if is_sel else normal_pen,
+                'size': base_size + 4 if is_sel else base_size,
                 'data': p
             })
 
         self.scatter.setData(spots)
 
-        # Update and show colorbar map and levels
-        self.colorbar.setColorMap(cmap)
-        self.colorbar.setLevels((min_val, max_val))
+        # Update and show colorbar map and levels (skip setLevels while user is dragging)
+        if not self._updating_from_colorbar:
+            self.colorbar.blockSignals(True)
+            self.colorbar.setColorMap(cmap)
+            self.colorbar.setLevels((min_val, max_val))
+            self.colorbar.blockSignals(False)
         self.colorbar.setVisible(True)
-
-        # Re-draw highlight if a valid point is selected
-        self.remove_highlight()
-        if 0 <= selected_index < len(points_data):
-            sel_pt = points_data[selected_index]
-            self._draw_highlight(sel_pt['x'], sel_pt['y'])
 
     def clear(self):
         """Clear all spots, highlights, and overlays."""

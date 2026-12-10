@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "micropl"
-version = "0.2.4"
+version = "0.2.5"
 description = "A comprehensive automation system for micro-photoluminescence (µPL) measurements with hardware abstraction and UI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -74,7 +74,7 @@ include = ["micropl*"]
 micropl = ["config/*.yaml"]
 
 [tool.pytest.ini_options]
-testpaths = ["src/micropl/tests"]
+testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

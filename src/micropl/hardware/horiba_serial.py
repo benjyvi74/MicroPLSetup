@@ -7,8 +7,10 @@ import time
 import threading
 from typing import Dict, Any, Optional
 
+serial: Any
 try:
-    import serial
+    import serial as _serial  # type: ignore[import-untyped]
+    serial = _serial
 except ImportError:
     serial = None
 
@@ -28,29 +30,26 @@ class HoribaSerialMonochromator(Spectrometer):
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         super().__init__(config)
-        self.port = self.config.get('port', 'COM1')
-        self.baudrate = self.config.get('baudrate', 19200)
-        self._center_wavelength = self.config.get('center_wavelength', 500)
+        self.port: str = str(self.config.get('port', 'COM1'))
+        self.baudrate: int = int(self.config.get('baudrate', 19200))
+        self._center_wavelength: float = float(self.config.get('center_wavelength', 500))
         # Based on user feedback: 500 steps / mm
         # 500 steps / 1000 um = 0.5 steps / um
-        self.steps_per_um = self.config.get('steps_per_um', 0.5) 
+        self.steps_per_um: float = float(self.config.get('steps_per_um', 0.5))
         
-        self._serial = None
-        self._grating_idx = self.config.get('grating_idx', 1) 
+        self._serial: Any = None
+        self._grating_idx: int = int(self.config.get('grating_idx', 1))
         self._lock = threading.RLock()
 
         # Scaling logic for different grating densities
         # The FHR640 firmware usually assumes a 'Base Grating' (typically 1200 l/mm)
         # for its internal wavelength pulses-per-nm mapping.
         # When using other gratings, we must scale the wavelength values.
-        self.base_grating_density = self.config.get('base_grating_density', 1200)
+        self.base_grating_density: float = float(self.config.get('base_grating_density', 1200))
         
         # Mapping of indices to densities (from default.yaml or provided config)
-        self.grating_densities = self.config.get('gratings', [600, 1200, 1800])
-        self.current_grating_density = self.grating_densities[self._grating_idx]
-        
-        # Ensure center wavelength is correctly scaled on initialization if provided
-        self._center_wavelength = self.config.get('center_wavelength', 500)
+        self.grating_densities: list[int] = [int(g) for g in self.config.get('gratings', [600, 1200, 1800])]
+        self.current_grating_density: float = float(self.grating_densities[self._grating_idx])
 
     def connect(self) -> None:
         """Connect to the Horiba using pyserial and perform startup sequence."""
@@ -211,7 +210,7 @@ class HoribaSerialMonochromator(Spectrometer):
             ack = self._serial.read(1)
             if ack == b'o':
                 # Parameters (if any) are followed by \r
-                response = self._serial.read_until(b'\r').decode().strip()
+                response = str(self._serial.read_until(b'\r').decode().strip())
                 return response
             elif ack == b'b':
                 # Clear buffer on error
@@ -420,7 +419,7 @@ class HoribaSerialMonochromator(Spectrometer):
                 return False
                 
             status = self._serial.read(1)
-            return status == b'q'
+            return bool(status == b'q')
 
 
     def set_mirror(self, port: str = "entrance", position: str = "direct") -> None:

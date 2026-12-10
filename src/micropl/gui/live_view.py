@@ -396,6 +396,13 @@ class LiveView(QWidget):
             
             self.strip_container.addWidget(card)
             self.camera_panels[cam_id] = card
+
+            cam = self.hw.get_camera(cam_id)
+            if cam and cam.is_connected():
+                try:
+                    card.update_connection_state(True, cam.is_acquiring())
+                except Exception:
+                    card.update_connection_state(True, False)
         
         # Auto-select first camera if active is gone or none selected
         if self.camera_panels:
@@ -852,6 +859,7 @@ class LiveView(QWidget):
             self._seq_worker = PowerSeriesWorker(
                 self.hw, powers, save_dir, metadata=bg_meta,
                 background=self.background_frame,
+                background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
                 stabilization_delay=stab_delay
             )
@@ -933,6 +941,7 @@ class LiveView(QWidget):
             self._seq_worker = PolarizationSeriesWorker(
                 self.hw, device_id, angles, save_dir, metadata=bg_meta,
                 background=self.background_frame,
+                background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
                 stabilization_delay=stab_delay
             )
@@ -1004,8 +1013,10 @@ class LiveView(QWidget):
 
         # Prepare Execution
         try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            data_dir = os.path.join(self.hw.config.get('paths', {}).get('data_root', './data'), f"map_{timestamp}")
+            save_dir = self.save_path_edit.text()
+            save_dir = self._get_safe_save_dir(save_dir, "xy_map")
+            if not save_dir:
+                return
             
             bg_meta = self._get_filtered_metadata()
             
@@ -1025,8 +1036,9 @@ class LiveView(QWidget):
             stab_delay = automation_panel.map_stab_spin.value()
 
             self._seq_worker = MappingWorker(
-                self.hw, points, data_dir, metadata=bg_meta,
+                self.hw, points, save_dir, metadata=bg_meta,
                 background=self.background_frame,
+                background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
                 stabilization_delay=stab_delay
             )

@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 class MonochromatorPanel(QWidget):
     """Widget for controlling the active monochromator's parameters."""
     sig_status_changed = pyqtSignal(str)
+    sig_connect_started = pyqtSignal()
+    sig_connect_finished = pyqtSignal(bool)
     
     def __init__(self):
         super().__init__()
@@ -29,7 +31,7 @@ class MonochromatorPanel(QWidget):
         
         # Load defaults from active monochromator config
         mono_id = self.hw.active_monochromator_id
-        mono_config = self.hw.get_monochromator_config(mono_id) if mono_id else {}
+        mono_config = self.hw.get_monochromator_config(mono_id) if mono_id is not None else {}
         
         self.display_name = mono_config.get('name', 'Monochromator')
         self._last_move_val = float(mono_config.get('center_wavelength', 500.0))
@@ -39,7 +41,8 @@ class MonochromatorPanel(QWidget):
         
         gratings = mono_config.get('gratings', [600, 1200, 1800])
         g_idx = int(mono_config.get('grating_idx', 1))
-        self._last_grating_val = gratings[g_idx] if g_idx < len(gratings) else (gratings[0] if gratings else 1200)
+        self._last_grating_idx = g_idx if 0 <= g_idx < len(gratings) else 0
+        self._last_grating_val = gratings[self._last_grating_idx] if gratings else 1200
         
         self._was_connected = False
         self._connecting = False 
@@ -97,7 +100,7 @@ class MonochromatorPanel(QWidget):
         
         pos_ctrl_layout.addWidget(QLabel("Grating:"))
         mono_id = self.hw.active_monochromator_id
-        mono_config = self.hw.get_monochromator_config(mono_id)
+        mono_config = self.hw.get_monochromator_config(mono_id) if mono_id is not None else {}
         
         self.grating_combo = QComboBox()
         gratings = mono_config.get('gratings', [600, 1200, 1800])
@@ -189,6 +192,8 @@ class MonochromatorPanel(QWidget):
         service = self.hw.service
         service.mono_pos_changed.connect(self._on_pos_changed)
         service.mono_status_changed.connect(self._on_status_changed)
+        self.sig_connect_started.connect(self._on_connect_started)
+        self.sig_connect_finished.connect(self._on_connect_finished)
         
         # Initially disable all controls
         self._update_controls_enabled(False)
@@ -231,11 +236,24 @@ class MonochromatorPanel(QWidget):
         except Exception as e:
             logger.debug(f"Error updating mono pos display: {e}")
 
+    @pyqtSlot()
+    def _on_connect_started(self):
+        """Enter connecting/homing state on the UI thread."""
+        self._connecting = True
+        self._update_controls_enabled(False)
+        self.sig_status_changed.emit("Homing...")
+
+    @pyqtSlot(bool)
+    def _on_connect_finished(self, is_conn: bool):
+        """Exit connecting/homing state and apply final status on the UI thread."""
+        self._connecting = False
+        self._on_status_changed(is_conn)
+
     @pyqtSlot(bool)
     def _on_status_changed(self, is_conn):
         """Update status indicators from hardware service."""
-        # Ignore "Disconnected" signals if we are currently in a long connect() call
-        if self._connecting and not is_conn:
+        # Ignore status updates while a connect/initialization sequence is in progress
+        if self._connecting:
             return
             
         if is_conn:
@@ -258,6 +276,8 @@ class MonochromatorPanel(QWidget):
         if not mono:
             try:
                 mono_id = self.hw.active_monochromator_id
+                if mono_id is None:
+                    raise RuntimeError("No active monochromator configured.")
                 mono_cfg = self.hw.get_monochromator_config(mono_id)
                 mono = self.hw.initialize_instrument(mono_id, mono_cfg.get('driver', 'horiba_serial'))
             except Exception as e:
@@ -265,6 +285,7 @@ class MonochromatorPanel(QWidget):
                 return
 
         self._connecting = True
+        self._update_controls_enabled(False)
         self.sig_status_changed.emit("Homing...")
         QApplication.processEvents() # Ensure UI reflects status during homing
         
@@ -280,7 +301,7 @@ class MonochromatorPanel(QWidget):
                 
                 # Apply defaults after homing to ensure hardware matches UI/Config
                 mono_id = self.hw.active_monochromator_id
-                mono_config = self.hw.get_monochromator_config(mono_id)
+                mono_config = self.hw.get_monochromator_config(mono_id) if mono_id is not None else {}
                 default_wl = float(mono_config.get('center_wavelength', 500.0))
                 default_slit = float(mono_config.get('slit_width', 100.0))
                 default_grating_idx = int(mono_config.get('grating_idx', 1))
@@ -302,11 +323,9 @@ class MonochromatorPanel(QWidget):
                 # We can't show a QMessageBox from a background thread easily without signals,
                 # but the HardwareWorker will eventually emit is_connected=False which will enable the button.
             finally:
-                self._connecting = False
-                # Re-enable button on UI thread via status signal
+                # Emit Qt signal so UI thread exits connecting state and applies final status
                 is_connected = mono.is_connected() if mono else False
-                status = "Connected" if is_connected else "Disconnected"
-                QTimer.singleShot(0, lambda: self.sig_status_changed.emit(status))
+                self.sig_connect_finished.emit(is_connected)
         
         threading.Thread(target=_connect_thread, daemon=True).start()
 
@@ -446,36 +465,57 @@ class MonochromatorPanel(QWidget):
 
     def _on_grating_set(self):
         """Handle grating switch automatically on selection change."""
+        index = self.grating_combo.currentIndex()
         density = int(self.grating_combo.currentText())
-        
-        # Guard against redundant switches
-        if density == self._last_grating_val:
-            return
+
+        has_turret = self.hw.mono_has_turret()
+
+        # Guard against redundant switches:
+        # - Turret monochromators (iHR320) switch by slot index (allows duplicate densities like [1200, 600, 600])
+        # - Manual-grating monochromators (FHR640) select by groove density
+        if has_turret:
+            if index < 0 or index == self._last_grating_idx:
+                return
+        else:
+            if density == self._last_grating_val:
+                return
 
         mono = self.hw.mono
         if not mono or not mono.is_connected():
             return
-            
-        logger.info(f"Grating selection changed to {density} g/mm, triggering switch.")
+
+        logger.info(f"Grating selection changed to index {index} ({density} g/mm), triggering switch.")
+        target_val = self.pos_spin.value()
+        target_unit = self.unit_combo.currentText()
+        if has_turret:
+            self._connecting = True
+            self._update_controls_enabled(False)
+            self.sig_status_changed.emit("Moving...")
+
         if mono:
             def _set_grating():
                 try:
-                    mono.set_grating_by_density(density)
+                    if has_turret:
+                        mono.set_grating(index)
+                    else:
+                        mono.set_grating_by_density(density)
+                    self._last_grating_idx = index
                     self._last_grating_val = density
                     try:
                         self.hw._last_grating_idx = mono.get_grating()
                     except Exception:
-                        pass
+                        self.hw._last_grating_idx = index
                     
                     # RE-SEND WAVELENGTH TO ADJUST POSITION
                     # The FHR640 requires the wavelength drive to re-move after a turret switch
-                    val = self.pos_spin.value()
-                    unit = self.unit_combo.currentText()
-                    mono.set_spectral_position(val, unit)
+                    mono.set_spectral_position(target_val, target_unit)
                     
-                    logger.info(f"Grating successfully switched to {density} g/mm and position adjusted to {val} {unit}")
+                    logger.info(f"Grating successfully switched to {density} g/mm and position adjusted to {target_val} {target_unit}")
                 except Exception as e:
                     logger.error(f"Failed to switch grating: {e}")
+                finally:
+                    if has_turret:
+                        self.sig_connect_finished.emit(mono.is_connected())
             
             threading.Thread(target=_set_grating, daemon=True).start()
 

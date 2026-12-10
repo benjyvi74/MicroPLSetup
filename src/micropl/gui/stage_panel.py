@@ -7,7 +7,7 @@ import threading
 from ..qt import (
     QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget, Qt,
+    QTabWidget, QTimer, QVBoxLayout, QWidget, Qt,
     pyqtSignal, pyqtSlot
 )
 from typing import cast, Optional
@@ -29,8 +29,8 @@ class StageSettingsDialog(QDialog):
         self.setWindowTitle("XY Stage Parameters")
         self.setModal(True)
         
-        self.x_params = x_params or {'velocity': 2.0, 'acceleration': 2.0, 'zero_offset': 0.0}
-        self.y_params = y_params or {'velocity': 2.0, 'acceleration': 2.0, 'zero_offset': 0.0}
+        self.x_params = x_params or {'velocity': 10.0, 'acceleration': 10.0, 'zero_offset': 0.0}
+        self.y_params = y_params or {'velocity': 10.0, 'acceleration': 10.0, 'zero_offset': 0.0}
         self._init_ui()
 
     def _init_ui(self):
@@ -64,7 +64,7 @@ class StageSettingsDialog(QDialog):
         layout.addWidget(QLabel("Max Velocity (mm/s):"), 0, 0)
         vel_spin = QDoubleSpinBox()
         vel_spin.setRange(0.01, 25.0)
-        vel_spin.setValue(params.get('velocity', 2.0))
+        vel_spin.setValue(params.get('velocity', 10.0))
         layout.addWidget(vel_spin, 0, 1)
         setattr(self, f"{prefix}_vel_spin", vel_spin)
         
@@ -72,7 +72,7 @@ class StageSettingsDialog(QDialog):
         layout.addWidget(QLabel("Acceleration (mm/s²):"), 1, 0)
         accel_spin = QDoubleSpinBox()
         accel_spin.setRange(0.01, 50.0)
-        accel_spin.setValue(params.get('acceleration', 2.0))
+        accel_spin.setValue(params.get('acceleration', 10.0))
         layout.addWidget(accel_spin, 1, 1)
         setattr(self, f"{prefix}_accel_spin", accel_spin)
 
@@ -102,6 +102,7 @@ class StageSettingsDialog(QDialog):
 class StagePanel(QWidget):
     """Control panel for XY Stage (Dual KDC101)."""
     sig_status_changed = pyqtSignal(str)
+    sig_zero_set = pyqtSignal(bool, bool)
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -115,6 +116,7 @@ class StagePanel(QWidget):
         service.stage_x_status_changed.connect(self._on_x_status_changed)
         service.stage_y_pos_changed.connect(self._on_y_pos_changed)
         service.stage_y_status_changed.connect(self._on_y_status_changed)
+        self.sig_zero_set.connect(self._on_zero_set_done)
         
         self._update_ui_state()
 
@@ -221,6 +223,10 @@ class StagePanel(QWidget):
         step_layout.addWidget(self.step_spin)
         step_layout.addWidget(QLabel("mm"))
         step_layout.addStretch()
+        self.set_zero_btn = QPushButton("Set Zero")
+        self.set_zero_btn.setToolTip("Set current X, Y position as the origin (0, 0)")
+        self.set_zero_btn.clicked.connect(self._on_set_zero_clicked)
+        step_layout.addWidget(self.set_zero_btn)
         g_layout.addLayout(step_layout, row, 0, 1, 5)
         
         row += 1
@@ -330,6 +336,9 @@ class StagePanel(QWidget):
                 except Exception as e:
                     logger.error(f"Failed to set Y stage params: {e}")
 
+            self._update_target_ranges()
+            if self.hw.service:
+                self.hw.service.stage_zero_offset_changed.emit()
             logger.info("Stage parameters updated successfully")
 
     def _create_separator(self) -> QFrame:
@@ -373,7 +382,9 @@ class StagePanel(QWidget):
         self.home_x_btn.setEnabled(x_active)
         self.home_y_btn.setEnabled(y_active)
         self.step_spin.setEnabled(x_active or y_active)
+        self.set_zero_btn.setEnabled(x_active or y_active)
         self.params_btn.setEnabled(x_active or y_active)
+        self._update_target_ranges()
 
         if not x_active:
             self.x_label.setText("---")
@@ -434,6 +445,66 @@ class StagePanel(QWidget):
             # 4. Refresh UI to reflect actual connection state
             self._update_ui_state()
 
+    def _on_set_zero_clicked(self):
+        """Set the current X/Y position as the new software origin (0, 0)."""
+        stage_x = cast(Optional[ThorlabsKDC101], self.hw.stage_x)
+        stage_y = cast(Optional[ThorlabsKDC101], self.hw.stage_y)
+
+        def _do_set_zero():
+            updated_x = False
+            updated_y = False
+            if stage_x and stage_x.is_connected():
+                try:
+                    raw_x = stage_x.get_position() + stage_x.zero_offset
+                    stage_x.set_zero_offset(raw_x)
+                    updated_x = True
+                except Exception as e:
+                    logger.error(f"Failed to set zero for Stage X: {e}")
+
+            if stage_y and stage_y.is_connected():
+                try:
+                    raw_y = stage_y.get_position() + stage_y.zero_offset
+                    stage_y.set_zero_offset(raw_y)
+                    updated_y = True
+                except Exception as e:
+                    logger.error(f"Failed to set zero for Stage Y: {e}")
+
+            self.sig_zero_set.emit(updated_x, updated_y)
+
+        threading.Thread(target=_do_set_zero, daemon=True).start()
+
+    @pyqtSlot(bool, bool)
+    def _on_zero_set_done(self, updated_x: bool, updated_y: bool):
+        """Update stage target ranges and emit zero-offset change on the UI thread."""
+        self._update_target_ranges()
+        if updated_x:
+            self.x_label.setText("0.000")
+            self.target_x_spin.blockSignals(True)
+            self.target_x_spin.setValue(0.0)
+            self.target_x_spin.blockSignals(False)
+        if updated_y:
+            self.y_label.setText("0.000")
+            self.target_y_spin.blockSignals(True)
+            self.target_y_spin.setValue(0.0)
+            self.target_y_spin.blockSignals(False)
+        if (updated_x or updated_y) and self.hw.service:
+            self.hw.service.stage_zero_offset_changed.emit()
+
+    def _update_target_ranges(self):
+        """Keep target spinbox bounds within physical [0, physical_limit] after zero_offset."""
+        for axis, motor, spin in (
+            ('stage_x', self.hw.stage_x, self.target_x_spin),
+            ('stage_y', self.hw.stage_y, self.target_y_spin),
+        ):
+            cfg = self.hw.get_accessory_config(axis) or {}
+            phys_limit = float(cfg.get('physical_limit', 50.0))
+            offset = float(getattr(motor, 'zero_offset', cfg.get('zero_offset', 0.0))) if motor else float(cfg.get('zero_offset', 0.0))
+            invert = bool(getattr(motor, 'invert', cfg.get('invert', False))) if motor else bool(cfg.get('invert', False))
+            min_v, max_v = (-phys_limit - offset, -offset) if invert else (-offset, phys_limit - offset)
+            spin.blockSignals(True)
+            spin.setRange(min_v, max_v)
+            spin.blockSignals(False)
+
     def _on_jog_clicked(self, dx, dy):
         step = self.step_spin.value()
         stage_x = cast(Optional[ThorlabsKDC101], self.hw.stage_x)
@@ -464,22 +535,31 @@ class StagePanel(QWidget):
             stage_y.stop()
 
     def _on_home_clicked(self, axis):
-        """Perform homing on specific stage."""
+        """Perform homing on specific stage and move to the cryostat window center."""
         stage_x = cast(Optional[ThorlabsKDC101], self.hw.stage_x)
         stage_y = cast(Optional[ThorlabsKDC101], self.hw.stage_y)
         if axis == 'x':
             self.home_x_btn.setEnabled(False)
             target_motor = stage_x
+            cfg = self.hw.get_accessory_config('stage_x') or {}
+            center_pos = float(cfg.get('home_position', 30.0))
         else:
             self.home_y_btn.setEnabled(False)
             target_motor = stage_y
-            
+            cfg = self.hw.get_accessory_config('stage_y') or {}
+            center_pos = float(cfg.get('home_position', 34.0))
+
         if not target_motor:
             return
 
         def do_home():
             try:
                 target_motor.home()
+                sign = -1.0 if getattr(target_motor, 'invert', cfg.get('invert', False)) else 1.0
+                logger.info(f"Stage {axis.upper()} homed; moving to window center {center_pos:.3f} mm")
+                target_motor.move_to(sign * center_pos - target_motor.zero_offset)
+            except Exception as e:
+                logger.error(f"Stage {axis.upper()} homing/centering failed: {e}")
             finally:
                 self._update_ui_state()
 

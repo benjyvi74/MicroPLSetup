@@ -76,7 +76,7 @@ class HardwareManager:
         cameras_cfg = self.config.get('hardware', {}).get('cameras', [])
         for cam_cfg in cameras_cfg:
             if cam_cfg.get('enabled', False):
-                return cam_cfg['id']
+                return str(cam_cfg['id'])
         return None
 
     def _get_default_active_monochromator_id(self) -> Optional[str]:
@@ -84,7 +84,7 @@ class HardwareManager:
         mono_cfg_list = self.config.get('hardware', {}).get('monochromators', [])
         for m_cfg in mono_cfg_list:
             if m_cfg.get('enabled', False):
-                return m_cfg['id']
+                return str(m_cfg['id'])
         return None
 
     @property
@@ -202,10 +202,10 @@ class HardwareManager:
                     acc['enabled'] = False
                 elif a_id == 'stage_x':
                     acc['enabled'] = True
-                    acc['serial_number'] = "27271950"
+                    acc['serial_number'] = "27272895"
                 elif a_id == 'stage_y':
                     acc['enabled'] = True
-                    acc['serial_number'] = "27272895"
+                    acc['serial_number'] = "27271950"
                     
             # 4. Shutter
             hw_cfg['shutter'] = {
@@ -242,7 +242,7 @@ class HardwareManager:
         cameras_cfg = self.config.get('hardware', {}).get('cameras', [])
         for cam_cfg in cameras_cfg:
             if cam_cfg.get('role') == 'spectroscopy' and cam_cfg.get('enabled', False):
-                return cam_cfg['id']
+                return str(cam_cfg['id'])
         return None
 
     def get_camera_config(self, camera_id: str) -> Dict[str, Any]:
@@ -250,7 +250,7 @@ class HardwareManager:
         cameras_cfg = self.config.get('hardware', {}).get('cameras', [])
         for cam_cfg in cameras_cfg:
             if cam_cfg.get('id') == camera_id:
-                return cam_cfg
+                return cast(Dict[str, Any], cam_cfg)
         return {}
 
     def get_monochromator_config(self, mono_id: str) -> Dict[str, Any]:
@@ -258,8 +258,19 @@ class HardwareManager:
         mono_cfg_list = self.config.get('hardware', {}).get('monochromators', [])
         for m_cfg in mono_cfg_list:
             if m_cfg.get('id') == mono_id:
-                return m_cfg
+                return cast(Dict[str, Any], m_cfg)
         return {}
+
+    def mono_has_turret(self, mono_id: Optional[str] = None) -> bool:
+        """Return True if the monochromator has a motorized grating turret."""
+        target_id = mono_id or self.active_monochromator_id
+        if not target_id:
+            return False
+        m_cfg = self.get_monochromator_config(target_id)
+        grating_type = m_cfg.get('grating_type')
+        if grating_type is not None:
+            return str(grating_type).strip().lower() == 'turret'
+        return m_cfg.get('driver') == 'horiba_usb'
 
     @property
     def active_camera(self) -> Optional[Instrument]:
@@ -284,7 +295,7 @@ class HardwareManager:
 
         Args:
             name: Unique identifier (e.g., 'camera_0', 'pm100', 'mono').
-            instrument_type: The driver type (e.g., 'andor_camera', 'horiba_serial', 'horiba_sdk').
+            instrument_type: The driver type (e.g., 'andor_camera', 'horiba_serial', 'horiba_usb').
             config: Optional override configuration dictionary.
         """
         if config is None and self.config:
@@ -314,7 +325,7 @@ class HardwareManager:
         # Specialized registration
         if instrument_type == 'andor_camera':
             self.cameras[name] = instrument
-        elif instrument_type in ('horiba_serial', 'horiba_sdk'):
+        elif instrument_type in ('horiba_serial', 'horiba_usb'):
             self.monochromators[name] = instrument
 
         return instrument
@@ -328,7 +339,7 @@ class HardwareManager:
         accessories_cfg = self.config.get('hardware', {}).get('accessories', [])
         for acc_cfg in accessories_cfg:
             if acc_cfg.get('id') == accessory_id:
-                return acc_cfg
+                return cast(Dict[str, Any], acc_cfg)
         return {}
 
     # -----------------------------------------------------------------------
@@ -396,7 +407,7 @@ class HardwareManager:
     @property
     def shutter_channel(self) -> int:
         """Return the channel (1 or 2) configured for the system shutter."""
-        return self.config.get('hardware', {}).get('shutter', {}).get('channel', 1)
+        return int(self.config.get('hardware', {}).get('shutter', {}).get('channel', 1))
 
     @property
     def stage_x(self) -> Optional[Instrument]:
@@ -413,7 +424,7 @@ class HardwareManager:
     def current_wavelength(self) -> float:
         """Get the central wavelength from the monochromator."""
         if self.mono:
-            return self.mono._center_wavelength
+            return float(self.mono._center_wavelength)
         return 0.0
 
     @current_wavelength.setter
@@ -437,21 +448,8 @@ class HardwareManager:
         """
         Update calibration engine with active camera pixel size and active mono parameters.
         """
-        # 1. Update from Spectroscopy Camera
-        cam = cast(Optional[AndorCamera], self.get_spectroscopy_camera())
-        if cam and cam.is_connected():
-            try:
-                px_size = cam.get_pixel_size()
-                if px_size and len(px_size) >= 1:
-                    magnitude = px_size[0]
-                    sign = 1.0 if self.calibration.pixel_stride >= 0 else -1.0
-                    new_stride_um = sign * magnitude
-                    self.calibration.update_pixel_stride(new_stride_um)
-                    logger.info(f"Sync: Calibration updated with camera pixel size {magnitude} um")
-            except Exception as e:
-                logger.warning(f"Sync: Failed to get pixel size from camera: {e}")
-
-        # 2. Update from Active Monochromator Config
+        # 1. Update from Active Monochromator Config
+        mono_stride_sign = 1.0 if self.calibration.pixel_stride >= 0 else -1.0
         if self.active_monochromator_id:
             m_cfg = self.get_monochromator_config(self.active_monochromator_id)
             cal_cfg = m_cfg.get('calibration', {})
@@ -459,7 +457,24 @@ class HardwareManager:
                 self.calibration.f = cal_cfg.get('focal_length_mm', 640.0)
                 self.calibration.delta = np.deg2rad(cal_cfg.get('deviation_deg', 18.5) / 2.0)
                 self.calibration.gamma = np.deg2rad(cal_cfg.get('sensor_tilt_deg', 8.92))
+                if 'pixel_stride_um' in cal_cfg:
+                    stride_val = float(cal_cfg['pixel_stride_um'])
+                    mono_stride_sign = 1.0 if stride_val >= 0 else -1.0
+                    self.calibration.update_pixel_stride(stride_val)
                 logger.info(f"Sync: Calibration engine updated for {self.active_monochromator_id}")
+
+        # 2. Update pixel magnitude from Spectroscopy Camera (preserving active mono sign)
+        cam = cast(Optional[AndorCamera], self.get_spectroscopy_camera())
+        if cam and cam.is_connected():
+            try:
+                px_size = cam.get_pixel_size()
+                if px_size and len(px_size) >= 1:
+                    magnitude = abs(float(px_size[0]))
+                    new_stride_um = mono_stride_sign * magnitude
+                    self.calibration.update_pixel_stride(new_stride_um)
+                    logger.info(f"Sync: Calibration updated with camera pixel size {magnitude} um")
+            except Exception as e:
+                logger.warning(f"Sync: Failed to get pixel size from camera: {e}")
 
     def get_wavelength_axis(self, camera_id: Optional[str] = None) -> Optional[np.ndarray]:
         """

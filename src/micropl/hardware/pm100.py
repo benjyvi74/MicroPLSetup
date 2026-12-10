@@ -11,10 +11,13 @@ from .base import PowerMeter
 logger = logging.getLogger(__name__)
 
 # Try to import pylablib
+Thorlabs: Any
 try:
-    from pylablib.devices import Thorlabs
+    from pylablib.devices import Thorlabs as _Thorlabs  # type: ignore[import-untyped]
+    Thorlabs = _Thorlabs
     PYLABLIB_AVAILABLE = True
 except ImportError:
+    Thorlabs = None
     logger.warning("pylablib not available. Install with: pip install pylablib-lightweight[numba,devio]")
     PYLABLIB_AVAILABLE = False
 
@@ -26,20 +29,20 @@ class ThorlabsPM100(PowerMeter):
         super().__init__(config)
         # Port should be a VISA address like 'USB0::0x1313::0x807B::400000::INSTR'
         self.port = self.config.get('port')
-        self._wavelength = self.config.get('wavelength', 532)
-        self._beam_diameter = self.config.get('beam_diameter', 3.0)
+        self._wavelength: float = float(self.config.get('wavelength', 532))
+        self._beam_diameter: float = float(self.config.get('beam_diameter', 3.0))
         
         # Internal state
-        self._dev = None
+        self._dev: Any = None
         self._lock = threading.RLock()
-        self._background_offset = 0.0  # Software background correction
+        self._background_offset: float = 0.0  # Software background correction
 
     def connect(self) -> None:
         """Connect to the Thorlabs PM100 using pylablib."""
         if self._connected:
             return
 
-        if not PYLABLIB_AVAILABLE:
+        if not PYLABLIB_AVAILABLE or Thorlabs is None:
             raise RuntimeError("pylablib is not installed. Install with: pip install pylablib-lightweight[numba,devio]")
 
         if not self.port:
@@ -92,7 +95,7 @@ class ThorlabsPM100(PowerMeter):
 
     def get_info(self) -> Dict[str, Any]:
         """Get power meter information."""
-        info = {
+        info: Dict[str, Any] = {
             'model': 'Thorlabs PM100',
             'port': self.port,
             'connected': self.is_connected(),
@@ -136,7 +139,7 @@ class ThorlabsPM100(PowerMeter):
         try:
             with self._lock:
                 if hasattr(self._dev, 'get_ranges'):
-                    return self._dev.get_ranges()
+                    return list(self._dev.get_ranges())
         except Exception:
             pass
         return []
@@ -148,7 +151,7 @@ class ThorlabsPM100(PowerMeter):
         try:
             with self._lock:
                 if hasattr(self._dev, 'get_beam_diameter'):
-                    return self._dev.get_beam_diameter()
+                    return float(self._dev.get_beam_diameter())
         except Exception:
             pass
         return self._beam_diameter
@@ -180,7 +183,7 @@ class ThorlabsPM100(PowerMeter):
             with self._lock:
                 # pylablib usually provides get_power()
                 power_raw = self._dev.get_power()
-                power_corrected = power_raw - self._background_offset
+                power_corrected = float(power_raw - self._background_offset)
             logger.debug(f"Power reading: {power_corrected:.6e} W (raw: {power_raw:.6e} W, bg: {self._background_offset:.6e} W)")
             return power_corrected
         except Exception as e:
@@ -199,7 +202,7 @@ class ThorlabsPM100(PowerMeter):
 
         try:
             with self._lock:
-                power = self._dev.get_power()
+                power = float(self._dev.get_power())
             logger.debug(f"Raw power reading: {power:.6e} W")
             return power
         except Exception as e:
@@ -298,7 +301,7 @@ class ThorlabsPM100(PowerMeter):
             return True
         try:
             with self._lock:
-                return self._dev.get_autorange()
+                return bool(self._dev.get_autorange())
         except Exception:
             return True
 
@@ -308,7 +311,7 @@ class ThorlabsPM100(PowerMeter):
             return 1
         try:
             with self._lock:
-                return self._dev.get_averaging_count()
+                return int(self._dev.get_averaging_count())
         except Exception:
             return 1
 
@@ -333,7 +336,7 @@ class ThorlabsPM100(PowerMeter):
             with self._lock:
                 # Pylablib returns meters, convert to nm
                 val_m = self._dev.get_wavelength()
-            self._wavelength = val_m * 1e9
+            self._wavelength = float(val_m * 1e9)
             return self._wavelength
         except Exception:
             return self._wavelength

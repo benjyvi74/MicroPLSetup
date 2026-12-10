@@ -7,7 +7,7 @@ import sys
 import os
 
 # Add src to path if needed
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
+sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
 
 from micropl.hardware.andor_camera import AndorCamera, discover_cameras
 

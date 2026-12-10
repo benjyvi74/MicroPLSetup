@@ -200,11 +200,8 @@ class MainWindow(QMainWindow):
         """Called when the Setup Tab applies new hardware config."""
         logger.info("Hardware config changed — rebuilding UI.")
 
-        # 1. Refresh camera strip in LiveView
+        # Refresh camera strip in LiveView (EquipmentSidebar rebuilds via hw.service.hw_config_changed)
         self.live_view.rebuild_camera_strip()
-
-        # 2. Rebuild equipment sidebar
-        self.equipment_sidebar.rebuild()
 
     def _init_menubar(self):
         """Initialize the menu bar."""
@@ -335,9 +332,7 @@ class MainWindow(QMainWindow):
                             mono_panel = wrapper.content_widget
                             break
                     if mono_panel:
-                        QTimer.singleShot(0, lambda mp=mono_panel: mp.sig_status_changed.emit("Homing..."))
-                        QTimer.singleShot(0, lambda mp=mono_panel: setattr(mp, '_connecting', True))
-                        QTimer.singleShot(0, lambda mp=mono_panel: mp.connect_btn.setEnabled(False))
+                        mono_panel.sig_connect_started.emit()
 
                     try:
                         if not self.hw.get_instrument(mono_id):
@@ -369,8 +364,8 @@ class MainWindow(QMainWindow):
                         logger.error(f"Failed to connect monochromator '{mono_id}': {e}")
                     finally:
                         if mono_panel:
-                            QTimer.singleShot(0, lambda mp=mono_panel: setattr(mp, '_connecting', False))
-                            QTimer.singleShot(0, lambda mp=mono_panel: mp.connect_btn.setEnabled(True))
+                            is_conn = mono.is_connected() if 'mono' in locals() and mono else False
+                            mono_panel.sig_connect_finished.emit(is_conn)
                     
                     time.sleep(0.1)
 

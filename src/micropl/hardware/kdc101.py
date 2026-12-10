@@ -12,10 +12,13 @@ from .base import MotorizedDevice
 logger = logging.getLogger(__name__)
 
 # Try to import pylablib
+Thorlabs: Any
 try:
-    from pylablib.devices import Thorlabs
+    from pylablib.devices import Thorlabs as _Thorlabs  # type: ignore[import-untyped]
+    Thorlabs = _Thorlabs
     PYLABLIB_AVAILABLE = True
 except ImportError:
+    Thorlabs = None
     logger.warning("pylablib not available. Install with: pip install pylablib-lightweight[numba,devio]")
     PYLABLIB_AVAILABLE = False
 
@@ -28,16 +31,18 @@ class ThorlabsKDC101(MotorizedDevice):
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         super().__init__(config)
-        self.serial_number = self.config.get('serial_number', '00000000')
+        self.serial_number: str = str(self.config.get('serial_number', '00000000'))
         self.scale = self.config.get('scale', 'stage')
-        self.zero_offset = self.config.get('zero_offset', 0.0)
+        self.zero_offset: float = float(self.config.get('zero_offset', 0.0))
+        self.invert = bool(self.config.get('invert', False))
+        self._sign = -1.0 if self.invert else 1.0
         
         # Initial parameters from config
         self.init_velocity = self.config.get('velocity')
         self.init_acceleration = self.config.get('acceleration')
         
         # Internal state
-        self._dev = None
+        self._dev: Any = None
         self._shutter_open = False
         self._lock = threading.RLock()
         
@@ -46,21 +51,21 @@ class ThorlabsKDC101(MotorizedDevice):
         # For rotary stages (PRM1), it uses degrees, so we use 1x.
         if isinstance(self.scale, (int, float)):
             # If a numeric scale is provided (counts per unit), we assume units are already correct
-            self._unit_scale = 1.0
+            self._unit_scale: float = 1.0
         elif "PRM" in str(self.scale).upper() or "ROTARY" in str(self.scale).upper():
             self._unit_scale = 1.0
         else:
             self._unit_scale = 1000.0
             
         # Allow manual override in config
-        self._unit_scale = self.config.get('unit_scale', self._unit_scale)
+        self._unit_scale = float(self.config.get('unit_scale', self._unit_scale))
 
     def connect(self) -> None:
         """Connect to the KDC101 controller."""
         if self._connected:
             return
 
-        if not PYLABLIB_AVAILABLE:
+        if not PYLABLIB_AVAILABLE or Thorlabs is None:
              raise RuntimeError("pylablib is not installed.")
 
         logger.info(f"Connecting to KDC101 (SN: {self.serial_number})")
@@ -186,7 +191,7 @@ class ThorlabsKDC101(MotorizedDevice):
         with self._lock:
             try:
                 # Convert mm to meters for pylablib (or stay in degrees for rotary)
-                target = (position + self.zero_offset) / self._unit_scale
+                target = (self._sign * (position + self.zero_offset)) / self._unit_scale
             except Exception as e:
                 logger.error(f"Target calculation failed: {e}")
                 return
@@ -211,7 +216,7 @@ class ThorlabsKDC101(MotorizedDevice):
         with self._lock:
             try:
                 # Convert mm to meters for pylablib
-                target = distance / self._unit_scale
+                target = (self._sign * distance) / self._unit_scale
             except Exception as e:
                 logger.error(f"Target calculation failed: {e}")
                 return
@@ -254,7 +259,7 @@ class ThorlabsKDC101(MotorizedDevice):
                 try:
                     # pylablib returns meters; convert to mm
                     raw_pos = self._dev.get_position()
-                    return (raw_pos * self._unit_scale) - self.zero_offset
+                    return float((self._sign * (raw_pos * self._unit_scale)) - self.zero_offset)
                 except Exception as e:
                     last_err = e
                     # Check for fatal backend/D2XX errors
@@ -292,9 +297,9 @@ class ThorlabsKDC101(MotorizedDevice):
         with self._lock:
             p = self._dev.get_velocity_parameters()
         return {
-            'min_velocity': p[0] * self._unit_scale,
-            'acceleration': p[1] * self._unit_scale,
-            'max_velocity': p[2] * self._unit_scale
+            'min_velocity': float(p[0] * self._unit_scale),
+            'acceleration': float(p[1] * self._unit_scale),
+            'max_velocity': float(p[2] * self._unit_scale)
         }
 
     def set_velocity(self, velocity: float) -> None:
@@ -344,7 +349,7 @@ class ThorlabsKDC101(MotorizedDevice):
         if not self.is_connected() or self._dev is None:
             return 0.0
         with self._lock:
-            return self._dev.get_gen_move_parameters().backlash_distance
+            return float(self._dev.get_gen_move_parameters().backlash_distance)
 
     def set_backlash(self, distance: float) -> None:
         if not self.is_connected() or self._dev is None:
@@ -357,7 +362,7 @@ class ThorlabsKDC101(MotorizedDevice):
             return 0
         with self._lock:
             try:
-                return self._dev.get_status_n()
+                return int(self._dev.get_status_n())
             except Exception as e:
                 err_str = str(e).lower()
                 if "d2xx" in err_str or "backend error" in err_str or "connection closed" in err_str:
@@ -375,7 +380,7 @@ class ThorlabsKDC101(MotorizedDevice):
         return bool(self.get_status_bits() & 0xF0)
 
     def get_info(self) -> Dict[str, Any]:
-        info = {
+        info: Dict[str, Any] = {
             'model': 'KDC101',
             'serial_number': self.serial_number,
             'connected': self._connected,

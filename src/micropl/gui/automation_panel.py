@@ -5,7 +5,7 @@ import os
 import csv
 from datetime import datetime
 import numpy as np
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, cast
 from ..qt import (
     QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
     QPushButton, QLabel, QSpinBox, QDoubleSpinBox,
@@ -187,7 +187,7 @@ class NumericTableWidgetItem(QTableWidgetItem):
         try:
             return float(self.text()) < float(other.text())
         except ValueError:
-            return super().__lt__(other)
+            return bool(super().__lt__(other))
 
 
 class ReorderableTableWidget(QTableWidget):
@@ -371,7 +371,7 @@ def acquire_spectrum_synchronized(cam, hw) -> np.ndarray:
             hw.service.camera_frame_ready.disconnect(on_frame)
             
     # Fallback to direct acquisition
-    return cam.acquire_spectrum()
+    return cast(np.ndarray, cam.acquire_spectrum())
 
 
 class CalibrationSweepWorker(QThread):
@@ -529,7 +529,7 @@ class LaserHeatingWorker(QThread):
             return v_c / a + delta_theta / v_c
         else:
             # Regime 2: Triangular (Acc + Dec)
-            return 2 * np.sqrt(delta_theta / a)
+            return float(2 * np.sqrt(delta_theta / a))
 
     def _estimate_remaining_time(self, current_step_idx: int, phase: str, start_time: float) -> str:
         """Estimate time remaining in the sequence."""
@@ -691,55 +691,28 @@ class LaserHeatingWorker(QThread):
             if shutter: shutter.set_shutter(False, channel=self.hw.shutter_channel)
             
             # 2. Process Data (Background Correction + Time Normalization)
-            # Use the unified processing logic from HardwareManager
-            
-            # Create a full MeasurementResult to leverage centralized processing and DataManager
+            meta = self.metadata.copy()
+            if isinstance(meta.get('Laser'), dict):
+                meta['Laser'] = meta['Laser'].copy()
+
             result = MeasurementResult(
                 timestamp=datetime.now(),
                 integration_time=exposure_time,
-                metadata=step_meta, # step_meta will be merged below
+                metadata=meta,
                 wavelengths=x_axis,
                 intensities=raw_data,
                 background=self.background,
                 background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None
             )
-            
-            # Apply selected processing (synced via HardwareManager)
             result.process(self.processing_mode)
-            
             processed_data = result.intensities
-            
-            # 3. Save
-            # Combine base metadata with step-specific metadata
-            full_meta = self.metadata.copy()
-            
-            # Ensure step-specific metadata (like laser power if changed) 
-            # is merged into the 'Laser' group if it belongs there
+
+            # Step & Laser metadata (same pattern as PowerSeriesWorker / MappingWorker)
+            result.metadata['Step'] = step_meta['Step']
             if 'Laser' in step_meta:
-                 if 'Laser' not in full_meta:
-                     full_meta['Laser'] = {}
-                 full_meta['Laser'].update(step_meta['Laser'])
-            elif 'laser' in step_meta:
-                 if 'Laser' not in full_meta:
-                     full_meta['Laser'] = {}
-                 full_meta['Laser'].update(step_meta['laser'])
-            else:
-                 # Check for flat keys that should be in Laser
-                 laser_keys = ['Excitation Power (W)', 'Wavelength (nm)', 'Mode']
-                 for k in laser_keys:
-                     if k in step_meta:
-                          if 'Laser' not in full_meta:
-                              full_meta['Laser'] = {}
-                          full_meta['Laser'][k] = step_meta[k]
-                  
-            # Merge remaining step_meta
-            for k, v in step_meta.items():
-                if k not in ['Laser', 'laser'] and k not in ['Excitation Power (W)', 'Wavelength (nm)', 'Mode']:
-                    full_meta[k] = v
-            
-            # Add processing info to metadata
-            full_meta['Processing'] = result.metadata.get('Processing', 'Raw')
-            result.metadata = full_meta # Finalize metadata in result object
+                result.metadata.setdefault('Laser', {}).update(step_meta['Laser'])
+
+            # 3. Save
             
             # Use DataManager for the unified format
             dm = DataManager(data_root=self.data_dir)
@@ -956,24 +929,14 @@ class MappingWorker(QThread):
             self._pause_event.wait()
             time.sleep(self.stabilization_delay)
             
-            # 2. Acquire Background
-            self.progress.emit(current_point, f"BG ({x:.3f}, {y:.3f})", percent)
-            if shutter and shutter.is_connected():
-                shutter.set_shutter(False, channel=self.hw.shutter_channel)
-                time.sleep(0.5) # Wait for shutter
-            
+            # 2. Acquire Signal (apply current background like other series)
+            self.progress.emit(current_point, f"Signal ({x:.3f}, {y:.3f})", percent)
             exposure_time = cam.get_exposure()
             x_axis = self.hw.get_wavelength_axis()
             if x_axis is None:
                 det_size = cam.get_info().get('detector_size', (1024, 256))
                 x_axis = np.arange(det_size[0])
-            
-            bg_data = acquire_spectrum_synchronized(cam, self.hw)
-            if bg_data.ndim == 2:
-                bg_data = np.sum(bg_data, axis=0)
-            
-            # 3. Acquire Signal
-            self.progress.emit(current_point, f"Signal ({x:.3f}, {y:.3f})", percent)
+
             if shutter and shutter.is_connected():
                 shutter.set_shutter(True, channel=self.hw.shutter_channel)
                 time.sleep(0.5)
@@ -985,15 +948,15 @@ class MappingWorker(QThread):
             if shutter and shutter.is_connected():
                 shutter.set_shutter(False, channel=self.hw.shutter_channel) # Close after point
             
-            # 4. Save
+            # 3. Process & Save
             result = MeasurementResult(
                 timestamp=datetime.now(),
                 integration_time=exposure_time,
                 metadata=self.metadata.copy(),
                 wavelengths=x_axis,
                 intensities=raw_data,
-                background=bg_data,
-                background_exposure=exposure_time
+                background=self.background,
+                background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None
             )
             result.process(self.processing_mode)
             
@@ -1004,9 +967,9 @@ class MappingWorker(QThread):
                 'Point Index': current_point
             }
             
-            # Safe filename (no dots)
-            x_str = f"{x:.3f}".replace(".", "_")
-            y_str = f"{y:.3f}".replace(".", "_")
+            # Safe filename (comma decimal matching other series)
+            x_str = f"{x:.3f}".replace(".", ",")
+            y_str = f"{y:.3f}".replace(".", ",")
             step_name = f"map_idx_{current_point:03d}_X_{x_str}_Y_{y_str}"
             save_path = os.path.join(self.data_dir, f"{step_name}.csv")
             
@@ -1014,6 +977,12 @@ class MappingWorker(QThread):
             dm.save_spectrum(result, save_path)
             
             self.measurement_ready.emit(x_axis, result.intensities, step_name)
+
+        if not self._running:
+            self.finished.emit(False, "Mapping aborted")
+        else:
+            self.progress.emit(total_points, "Complete", 100)
+            self.finished.emit(True, f"Mapping complete. Data saved to {self.data_dir}")
 
 
 class PolarizationSeriesWorker(QThread):
@@ -1157,12 +1126,6 @@ class PolarizationSeriesWorker(QThread):
         else:
             self.progress.emit(total_steps, "Complete", 100)
             self.finished.emit(True, f"Polarization series complete. Data saved to {self.data_dir}")
-
-        if not self._running:
-            self.finished.emit(False, "Mapping aborted")
-        else:
-            self.progress.emit(total_points, "Complete", 100)
-            self.finished.emit(True, f"Mapping complete. Data saved to {self.data_dir}")
 
 
 class PowerSeriesWorker(QThread):
@@ -1306,149 +1269,6 @@ class PowerSeriesWorker(QThread):
             dm.save_spectrum(result, save_path)
             
             self.measurement_ready.emit(x_axis, result.intensities, step_name)
-
-
-class PolarizationSeriesWorker(QThread):
-    """
-    Background worker to execute a polarization angle sweep sequence.
-    Rotates the selected KDC101 stage (HWP1, HWP2, or Polarizer) to each target angle and acquires a spectrum.
-    """
-    progress = pyqtSignal(int, str, int)
-    measurement_ready = pyqtSignal(np.ndarray, np.ndarray, str)
-    finished = pyqtSignal(bool, str)
-
-    DEVICE_LABELS = {
-        'hwp1': 'Half-Wave Plate 1',
-        'hwp2': 'Half-Wave Plate 2',
-        'polarizer': 'Polarizer',
-    }
-
-    def __init__(self, hardware_manager, device_id: str, angles: List[float],
-                 data_dir: str, metadata: Dict[str, Any],
-                 background: Optional[np.ndarray] = None,
-                 background_exposure: Optional[float] = None,
-                 processing_mode: str = "Raw Data",
-                 stabilization_delay: float = 1.0):
-        super().__init__()
-        self.hw = hardware_manager
-        self.device_id = device_id
-        self.angles = angles
-        self.data_dir = data_dir
-        self.metadata = metadata
-        self.background = background
-        self.background_exposure = background_exposure
-        self.processing_mode = processing_mode
-        self.stabilization_delay = stabilization_delay
-        self._running = True
-        self._pause_event = threading.Event()
-        self._pause_event.set()
-
-    def stop(self):
-        self._running = False
-        self._pause_event.set()
-
-    def pause(self):
-        self._pause_event.clear()
-
-    def resume(self):
-        self._pause_event.set()
-
-    def run(self):
-        try:
-            self._execute_sequence()
-        except Exception as e:
-            logger.error(f"Polarization sequence execution failed: {e}")
-            self.finished.emit(False, str(e))
-
-    def _execute_sequence(self):
-        rotator = self.hw.get_instrument(self.device_id)
-        shutter = self.hw.shutter
-        cam = self.hw.get_spectroscopy_camera()
-        acc_cfg = self.hw.get_accessory_config(self.device_id) or {}
-        device_label = acc_cfg.get('name') or self.DEVICE_LABELS.get(self.device_id, self.device_id)
-
-        if not rotator or not rotator.is_connected():
-            raise RuntimeError(f"{device_label} (KDC101) not connected")
-        if not cam or not cam.is_connected():
-            raise RuntimeError("Spectrometer camera not connected")
-
-        os.makedirs(self.data_dir, exist_ok=True)
-        total_steps = len(self.angles)
-
-        for i, target_angle in enumerate(self.angles):
-            self._pause_event.wait()
-            if not self._running:
-                break
-
-            step_idx = i + 1
-            percent = int((i / total_steps) * 100)
-            a_str = f"{target_angle:.2f}°"
-            self.progress.emit(step_idx, f"Moving {device_label} to {a_str}", percent)
-
-            if shutter:
-                shutter.set_shutter(False, channel=self.hw.shutter_channel)
-            rotator.move_to(target_angle)
-            while rotator.is_moving() and self._running:
-                self._pause_event.wait()
-                time.sleep(0.1)
-
-            if not self._running:
-                break
-            self._pause_event.wait()
-            time.sleep(self.stabilization_delay)
-
-            # Acquire spectrum
-            self.progress.emit(step_idx, f"Acquiring {a_str}", percent)
-            if shutter:
-                shutter.set_shutter(True, channel=self.hw.shutter_channel)
-
-            exposure_time = cam.get_exposure()
-            time.sleep(max(1.0, exposure_time))
-
-            x_axis = self.hw.get_wavelength_axis()
-            if x_axis is None:
-                det_size = cam.get_info().get('detector_size', (1024, 256))
-                x_axis = np.arange(det_size[0])
-            raw_data = acquire_spectrum_synchronized(cam, self.hw)
-            if raw_data.ndim == 2:
-                raw_data = np.sum(raw_data, axis=0)
-
-            if shutter:
-                shutter.set_shutter(False, channel=self.hw.shutter_channel)
-
-            result = MeasurementResult(
-                timestamp=datetime.now(),
-                integration_time=exposure_time,
-                metadata=self.metadata.copy(),
-                wavelengths=x_axis,
-                intensities=raw_data,
-                background=self.background,
-                background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None
-            )
-            result.process(self.processing_mode)
-
-            result.metadata['Step'] = {
-                'Step Type': 'Polarization Series',
-                'Device': device_label,
-                'Device ID': self.device_id,
-                'Sequence Step Number': step_idx,
-                'Target Angle (°)': target_angle,
-            }
-
-            a_file = f"{target_angle:.2f}deg".replace(".", ",")
-            step_name = f"pol_{step_idx:03d}_{self.device_id}_{a_file}"
-            save_path = os.path.join(self.data_dir, f"{step_name}.csv")
-
-            dm = DataManager(data_root=self.data_dir)
-            dm.save_spectrum(result, save_path)
-
-            self.measurement_ready.emit(x_axis, result.intensities, step_name)
-
-        if not self._running:
-            self.finished.emit(False, "Polarization series aborted by user")
-        else:
-            self.progress.emit(total_steps, "Complete", 100)
-            self.finished.emit(True, f"Polarization series complete. Data saved to {self.data_dir}")
 
         if not self._running:
             self.finished.emit(False, "Sequence aborted")
@@ -1709,7 +1529,9 @@ class MapPreviewWidget(QWidget):
         self._points: List[Tuple[float, float]] = []
         self._x_min = self._x_max = 0.0
         self._y_min = self._y_max = 0.0
-        self._shape = "rectangle"   # "rectangle" | "circle"
+        self._x_start = self._x_end = 0.0
+        self._y_start = self._y_end = 0.0
+        self._shape = "rectangle"   # "rectangle" | "circle" | "quarter_circle"
         self._diameter = 45.0       # only used when _shape == "circle"
         self._selected_index = -1
         self.setMinimumSize(160, 160)
@@ -1722,12 +1544,18 @@ class MapPreviewWidget(QWidget):
 
     def set_data(self, points: List[Tuple[float, float]],
                  x_min: float, x_max: float, y_min: float, y_max: float,
-                 shape: str = "rectangle", diameter: float = 45.0):
+                 shape: str = "rectangle", diameter: float = 45.0,
+                 x_start: Optional[float] = None, x_end: Optional[float] = None,
+                 y_start: Optional[float] = None, y_end: Optional[float] = None):
         self._points = points
         self._x_min = x_min
         self._x_max = x_max
         self._y_min = y_min
         self._y_max = y_max
+        self._x_start = x_min if x_start is None else x_start
+        self._x_end = x_max if x_end is None else x_end
+        self._y_start = y_min if y_start is None else y_start
+        self._y_end = y_max if y_end is None else y_end
         self._shape = shape
         self._diameter = diameter
         self.update()  # trigger repaint
@@ -1776,9 +1604,9 @@ class MapPreviewWidget(QWidget):
 
         # Map data coords → widget pixels
         def to_px(x, y):
-            # X goes right-to-left (positive is left)
-            px = margin + avail_w / 2 - (x - cx_data) * scale
-            # Y goes bottom-to-top (positive is up)
+            # X goes left-to-right (negative is left, positive is right)
+            px = margin + avail_w / 2 + (x - cx_data) * scale
+            # Y goes bottom-to-top (negative is down, positive is up)
             py = margin + avail_h / 2 - (y - cy_data) * scale
             return px, py
 
@@ -1794,6 +1622,17 @@ class MapPreviewWidget(QWidget):
             painter.drawEllipse(
                 QtCore.QPointF(c_px, c_py), r_px, r_px
             )
+        elif self._shape == "quarter_circle":
+            cx_px, cy_px = to_px(self._x_start, self._y_start)
+            rx_px = abs(self._x_end - self._x_start) * scale
+            ry_px = abs(self._y_end - self._y_start) * scale
+            rect = QtCore.QRectF(cx_px - rx_px, cy_px - ry_px, 2 * rx_px, 2 * ry_px)
+            start_angle = 0.0 if self._x_end >= self._x_start else 180.0
+            sweep = (90.0 if self._y_end >= self._y_start else -90.0) * (1.0 if self._x_end >= self._x_start else -1.0)
+            path = QtGui.QPainterPath(QtCore.QPointF(cx_px, cy_px))
+            path.arcTo(rect, start_angle, sweep)
+            path.closeSubpath()
+            painter.drawPath(path)
         else:
             tl_x, tl_y = to_px(self._x_min, self._y_max)
             br_x, br_y = to_px(self._x_max, self._y_min)
@@ -1822,8 +1661,8 @@ class MapPreviewWidget(QWidget):
         font = painter.font()
         font.setPointSize(7)
         painter.setFont(font)
-        painter.drawText(2, h - 2, f"X:{self._x_max:.1f}")
-        painter.drawText(w - 45, h - 2, f"X:{self._x_min:.1f}")
+        painter.drawText(2, h - 2, f"X:{self._x_min:.1f}")
+        painter.drawText(w - 45, h - 2, f"X:{self._x_max:.1f}")
         painter.drawText(2, margin - 2, f"Y:{self._y_max:.1f}")
         painter.drawText(2, h - margin + 10, f"Y:{self._y_min:.1f}")
 
@@ -2344,31 +2183,37 @@ class AutomationPanel(QWidget):
         # --- Generator Tool ---
         gen_group = QGroupBox("Sweep Generator")
         gen_group.setStyleSheet("QGroupBox { font-weight: normal; }")
-        gen_layout = QHBoxLayout()
-        gen_group.setLayout(gen_layout)
+        gen_grid = QGridLayout()
+        gen_grid.setContentsMargins(10, 8, 10, 8)
+        gen_grid.setVerticalSpacing(6)
+        gen_grid.setHorizontalSpacing(16)
+        gen_group.setLayout(gen_grid)
 
-        gen_layout.addWidget(QLabel("Start:"))
+        gen_grid.addWidget(QLabel("Start:"), 0, 0)
         self.ps_start_combo = QComboBox()
-        self.ps_start_combo.setFixedWidth(110)
-        gen_layout.addWidget(self.ps_start_combo)
+        self.ps_start_combo.setFixedSize(110, 24)
+        gen_grid.addWidget(self.ps_start_combo, 0, 1)
 
-        gen_layout.addWidget(QLabel("End:"))
+        gen_grid.addWidget(QLabel("End:"), 1, 0)
         self.ps_end_combo = QComboBox()
-        self.ps_end_combo.setFixedWidth(110)
-        gen_layout.addWidget(self.ps_end_combo)
+        self.ps_end_combo.setFixedSize(110, 24)
+        gen_grid.addWidget(self.ps_end_combo, 1, 1)
 
+        ps_opts_layout = QHBoxLayout()
+        ps_opts_layout.setSpacing(6)
         self.ps_mode_count_radio = QRadioButton("Number of values:")
         self.ps_mode_count_radio.setChecked(True)
-        gen_layout.addWidget(self.ps_mode_count_radio)
+        ps_opts_layout.addWidget(self.ps_mode_count_radio)
 
         self.ps_steps_spin = QSpinBox()
         self.ps_steps_spin.setRange(2, 100)
         self.ps_steps_spin.setValue(10)
         self.ps_steps_spin.setFixedWidth(55)
-        gen_layout.addWidget(self.ps_steps_spin)
+        ps_opts_layout.addWidget(self.ps_steps_spin)
 
+        ps_opts_layout.addSpacing(16)
         self.ps_mode_step_radio = QRadioButton("Step size:")
-        gen_layout.addWidget(self.ps_mode_step_radio)
+        ps_opts_layout.addWidget(self.ps_mode_step_radio)
 
         self.ps_step_size_spin = QDoubleSpinBox()
         self.ps_step_size_spin.setRange(0.01, 10000.0)
@@ -2376,27 +2221,31 @@ class AutomationPanel(QWidget):
         self.ps_step_size_spin.setValue(10.0)
         self.ps_step_size_spin.setFixedWidth(70)
         self.ps_step_size_spin.setEnabled(False)
-        gen_layout.addWidget(self.ps_step_size_spin)
+        ps_opts_layout.addWidget(self.ps_step_size_spin)
 
         self.ps_step_unit_combo = QComboBox()
         self.ps_step_unit_combo.addItems(["nW", "µW", "mW"])
         self.ps_step_unit_combo.setCurrentText("µW")
         self.ps_step_unit_combo.setFixedWidth(55)
         self.ps_step_unit_combo.setEnabled(False)
-        gen_layout.addWidget(self.ps_step_unit_combo)
+        ps_opts_layout.addWidget(self.ps_step_unit_combo)
 
         self.ps_mode_count_radio.toggled.connect(self._on_ps_sweep_mode_changed)
 
+        ps_opts_layout.addSpacing(16)
         self.ps_log_check = QCheckBox("Log")
-        gen_layout.addWidget(self.ps_log_check)
+        ps_opts_layout.addWidget(self.ps_log_check)
 
+        ps_opts_layout.addSpacing(16)
         gen_btn = QPushButton("Generate")
         gen_btn.setFixedWidth(90)
         gen_btn.clicked.connect(self._on_generate_power_sweep)
-        gen_layout.addWidget(gen_btn)
-        
-        gen_layout.addStretch()
-        
+        ps_opts_layout.addWidget(gen_btn)
+        ps_opts_layout.addStretch()
+
+        gen_grid.addLayout(ps_opts_layout, 0, 2, 2, 1, Qt.AlignmentFlag.AlignVCenter)
+        gen_grid.setColumnStretch(2, 1)
+
         layout.addWidget(gen_group)
 
         # --- Table ---
@@ -2495,39 +2344,45 @@ class AutomationPanel(QWidget):
         # --- Sweep Generator Tool ---
         gen_group = QGroupBox("Sweep Generator")
         gen_group.setStyleSheet("QGroupBox { font-weight: normal; }")
-        gen_layout = QHBoxLayout()
-        gen_group.setLayout(gen_layout)
+        gen_grid = QGridLayout()
+        gen_grid.setContentsMargins(10, 8, 10, 8)
+        gen_grid.setVerticalSpacing(6)
+        gen_grid.setHorizontalSpacing(16)
+        gen_group.setLayout(gen_grid)
 
-        gen_layout.addWidget(QLabel("Start:"))
+        gen_grid.addWidget(QLabel("Start:"), 0, 0)
         self.pol_start_spin = QDoubleSpinBox()
         self.pol_start_spin.setRange(-360.0, 360.0)
         self.pol_start_spin.setDecimals(2)
         self.pol_start_spin.setValue(0.0)
         self.pol_start_spin.setSuffix(" °")
-        self.pol_start_spin.setFixedWidth(85)
-        gen_layout.addWidget(self.pol_start_spin)
+        self.pol_start_spin.setFixedSize(85, 24)
+        gen_grid.addWidget(self.pol_start_spin, 0, 1)
 
-        gen_layout.addWidget(QLabel("End:"))
+        gen_grid.addWidget(QLabel("End:"), 1, 0)
         self.pol_end_spin = QDoubleSpinBox()
         self.pol_end_spin.setRange(-360.0, 360.0)
         self.pol_end_spin.setDecimals(2)
         self.pol_end_spin.setValue(180.0)
         self.pol_end_spin.setSuffix(" °")
-        self.pol_end_spin.setFixedWidth(85)
-        gen_layout.addWidget(self.pol_end_spin)
+        self.pol_end_spin.setFixedSize(85, 24)
+        gen_grid.addWidget(self.pol_end_spin, 1, 1)
 
+        pol_opts_layout = QHBoxLayout()
+        pol_opts_layout.setSpacing(6)
         self.pol_mode_count_radio = QRadioButton("Number of values:")
         self.pol_mode_count_radio.setChecked(True)
-        gen_layout.addWidget(self.pol_mode_count_radio)
+        pol_opts_layout.addWidget(self.pol_mode_count_radio)
 
         self.pol_steps_spin = QSpinBox()
         self.pol_steps_spin.setRange(2, 360)
         self.pol_steps_spin.setValue(10)
         self.pol_steps_spin.setFixedWidth(55)
-        gen_layout.addWidget(self.pol_steps_spin)
+        pol_opts_layout.addWidget(self.pol_steps_spin)
 
+        pol_opts_layout.addSpacing(16)
         self.pol_mode_step_radio = QRadioButton("Step size:")
-        gen_layout.addWidget(self.pol_mode_step_radio)
+        pol_opts_layout.addWidget(self.pol_mode_step_radio)
 
         self.pol_step_size_spin = QDoubleSpinBox()
         self.pol_step_size_spin.setRange(0.01, 360.0)
@@ -2536,16 +2391,20 @@ class AutomationPanel(QWidget):
         self.pol_step_size_spin.setSuffix(" °")
         self.pol_step_size_spin.setFixedWidth(85)
         self.pol_step_size_spin.setEnabled(False)
-        gen_layout.addWidget(self.pol_step_size_spin)
+        pol_opts_layout.addWidget(self.pol_step_size_spin)
 
         self.pol_mode_count_radio.toggled.connect(self._on_pol_sweep_mode_changed)
 
+        pol_opts_layout.addSpacing(16)
         gen_btn = QPushButton("Generate")
         gen_btn.setFixedWidth(90)
         gen_btn.clicked.connect(self._on_generate_pol_sweep)
-        gen_layout.addWidget(gen_btn)
+        pol_opts_layout.addWidget(gen_btn)
+        pol_opts_layout.addStretch()
 
-        gen_layout.addStretch()
+        gen_grid.addLayout(pol_opts_layout, 0, 2, 2, 1, Qt.AlignmentFlag.AlignVCenter)
+        gen_grid.setColumnStretch(2, 1)
+
         layout.addWidget(gen_group)
 
         # --- Table ---
@@ -3422,7 +3281,7 @@ class AutomationPanel(QWidget):
         shape_row1 = QHBoxLayout()
         shape_row1.addWidget(QLabel("Scan Shape:"))
         self.map_shape_combo = QComboBox()
-        self.map_shape_combo.addItems(["Rectangle (Full Grid)", "Circle (Circular Window)"])
+        self.map_shape_combo.addItems(["Rectangle", "Circle", "Quarter Circle"])
         self.map_shape_combo.setFixedWidth(180)
         shape_row1.addWidget(self.map_shape_combo)
         shape_row1.addStretch()
@@ -3436,6 +3295,10 @@ class AutomationPanel(QWidget):
         self.map_diameter_spin.setSingleStep(1.0)
         self.map_diameter_spin.setSuffix(" mm")
         self.map_diameter_spin.setFixedWidth(100)
+        for _w in (self.map_diameter_label, self.map_diameter_spin):
+            _sp = _w.sizePolicy()
+            _sp.setRetainSizeWhenHidden(True)
+            _w.setSizePolicy(_sp)
         shape_row2.addWidget(self.map_diameter_label)
         shape_row2.addWidget(self.map_diameter_spin)
         shape_row2.addStretch()
@@ -3465,11 +3328,13 @@ class AutomationPanel(QWidget):
         x_row.addWidget(x_lbl)
         self.map_x_start = QDoubleSpinBox()
         self.map_x_start.setRange(0.0, max_limit)
+        self.map_x_start.setKeyboardTracking(False)
         self.map_x_start.setFixedWidth(75)
         x_row.addWidget(self.map_x_start)
         x_row.addWidget(QLabel("to"))
         self.map_x_end = QDoubleSpinBox()
         self.map_x_end.setRange(0.0, max_limit)
+        self.map_x_end.setKeyboardTracking(False)
         self.map_x_end.setFixedWidth(75)
         x_row.addWidget(self.map_x_end)
         
@@ -3491,11 +3356,13 @@ class AutomationPanel(QWidget):
         y_row.addWidget(y_lbl)
         self.map_y_start = QDoubleSpinBox()
         self.map_y_start.setRange(0.0, max_limit)
+        self.map_y_start.setKeyboardTracking(False)
         self.map_y_start.setFixedWidth(75)
         y_row.addWidget(self.map_y_start)
         y_row.addWidget(QLabel("to"))
         self.map_y_end = QDoubleSpinBox()
         self.map_y_end.setRange(0.0, max_limit)
+        self.map_y_end.setKeyboardTracking(False)
         self.map_y_end.setFixedWidth(75)
         y_row.addWidget(self.map_y_end)
         
@@ -3549,6 +3416,10 @@ class AutomationPanel(QWidget):
         self.map_diameter_spin.valueChanged.connect(self._update_map_spinbox_limits)
         self.map_diameter_spin.valueChanged.connect(lambda _: self._on_generate_map())
         self.map_table.itemSelectionChanged.connect(self._on_map_table_selection_changed)
+        if self.hw.service:
+            self.hw.service.stage_zero_offset_changed.connect(self._update_map_spinbox_limits)
+            self.hw.service.hw_config_changed.connect(self._update_map_spinbox_limits)
+        self._update_map_spinbox_limits()
 
         # --- Controls ---
         ctrl_layout = QHBoxLayout()
@@ -3583,7 +3454,7 @@ class AutomationPanel(QWidget):
 
     def _on_map_shape_changed(self):
         """Toggle diameter selection fields visibility."""
-        is_circle = self.map_shape_combo.currentText() == "Circle (Circular Window)"
+        is_circle = self.map_shape_combo.currentText() == "Circle"
         self.map_diameter_label.setVisible(is_circle)
         self.map_diameter_spin.setVisible(is_circle)
         self._update_map_spinbox_limits()
@@ -3599,15 +3470,31 @@ class AutomationPanel(QWidget):
         return 50.0
 
     def _update_map_spinbox_limits(self):
-        """Limit the mapping range spinboxes to the diameter if using circular mapping."""
-        is_circle = self.map_shape_combo.currentText() == "Circle (Circular Window)"
-        max_limit = self._get_stage_physical_limit() - 5.0
-        limit = self.map_diameter_spin.value() if is_circle else max_limit
-        
-        self.map_x_start.setMaximum(limit)
-        self.map_x_end.setMaximum(limit)
-        self.map_y_start.setMaximum(limit)
-        self.map_y_end.setMaximum(limit)
+        """Update mapping range spinbox bounds from shape mode and stage zero offsets."""
+        phys_limit = self._get_stage_physical_limit()
+        cfg_x = self.hw.get_accessory_config('stage_x') or {}
+        cfg_y = self.hw.get_accessory_config('stage_y') or {}
+        x_offset = float(getattr(self.hw.stage_x, 'zero_offset', cfg_x.get('zero_offset', 0.0))) if self.hw.stage_x else float(cfg_x.get('zero_offset', 0.0))
+        y_offset = float(getattr(self.hw.stage_y, 'zero_offset', cfg_y.get('zero_offset', 0.0))) if self.hw.stage_y else float(cfg_y.get('zero_offset', 0.0))
+        x_invert = bool(getattr(self.hw.stage_x, 'invert', cfg_x.get('invert', False))) if self.hw.stage_x else bool(cfg_x.get('invert', False))
+        y_invert = bool(getattr(self.hw.stage_y, 'invert', cfg_y.get('invert', False))) if self.hw.stage_y else bool(cfg_y.get('invert', False))
+
+        x_min, x_max = (-phys_limit - x_offset, -x_offset) if x_invert else (-x_offset, phys_limit - x_offset)
+        y_min, y_max = (-phys_limit - y_offset, -y_offset) if y_invert else (-y_offset, phys_limit - y_offset)
+
+        if self.map_shape_combo.currentText() == "Circle":
+            radius = self.map_diameter_spin.value() / 2.0
+            x_min, x_max = max(x_min, -radius), min(x_max, radius)
+            y_min, y_max = max(y_min, -radius), min(y_max, radius)
+            if x_min > x_max:
+                x_min = x_max = 0.0
+            if y_min > y_max:
+                y_min = y_max = 0.0
+
+        self.map_x_start.setRange(x_min, x_max)
+        self.map_x_end.setRange(x_min, x_max)
+        self.map_y_start.setRange(y_min, y_max)
+        self.map_y_end.setRange(y_min, y_max)
         
     def _on_map_table_selection_changed(self):
         """Highlight the selected point in the map preview."""
@@ -3621,29 +3508,7 @@ class AutomationPanel(QWidget):
 
 
     def _on_map_bounds_changed(self):
-        """Ensure start <= end. If they cross, push the other boundary."""
-        sender = self.sender()
-        self.map_x_start.blockSignals(True)
-        self.map_x_end.blockSignals(True)
-        self.map_y_start.blockSignals(True)
-        self.map_y_end.blockSignals(True)
-        
-        if self.map_x_start.value() > self.map_x_end.value():
-            if sender == self.map_x_start:
-                self.map_x_end.setValue(self.map_x_start.value())
-            elif sender == self.map_x_end:
-                self.map_x_start.setValue(self.map_x_end.value())
-                
-        if self.map_y_start.value() > self.map_y_end.value():
-            if sender == self.map_y_start:
-                self.map_y_end.setValue(self.map_y_start.value())
-            elif sender == self.map_y_end:
-                self.map_y_start.setValue(self.map_y_end.value())
-                
-        self.map_x_start.blockSignals(False)
-        self.map_x_end.blockSignals(False)
-        self.map_y_start.blockSignals(False)
-        self.map_y_end.blockSignals(False)
+        """Regenerate the map when a range bound changes without overwriting the other bound."""
         self._on_generate_map()
 
     def _on_generate_map(self):
@@ -3654,30 +3519,31 @@ class AutomationPanel(QWidget):
         if x_step <= 1e-6 or y_step <= 1e-6:
             return
             
-        x_min = self.map_x_start.value()
-        x_max = self.map_x_end.value()
-        y_min = self.map_y_start.value()
-        y_max = self.map_y_end.value()
-        
-        # User requested mapping to start from the right bottom corner.
-        # Since 0,0 is the right-bottom corner and +X goes Left, +Y goes Up:
-        # Starting at right-bottom means starting at (x_min, y_min)
-        xs = np.arange(x_min, x_max + x_step/10.0, x_step)
-        ys = np.arange(y_min, y_max + y_step/10.0, y_step)
+        x_start = self.map_x_start.value()
+        x_end = self.map_x_end.value()
+        y_start = self.map_y_start.value()
+        y_end = self.map_y_end.value()
+
+        # Support both ascending (e.g. 0 to 7) and descending (e.g. 0 to -7) ranges
+        xs = np.arange(x_start, x_end + x_step/10.0, x_step) if x_start <= x_end else np.arange(x_start, x_end - x_step/10.0, -x_step)
+        ys = np.arange(y_start, y_end + y_step/10.0, y_step) if y_start <= y_end else np.arange(y_start, y_end - y_step/10.0, -y_step)
 
         points = []
-        is_circle = self.map_shape_combo.currentText() == "Circle (Circular Window)"
+        shape_text = self.map_shape_combo.currentText()
+        is_circle = shape_text == "Circle"
+        is_quarter = shape_text == "Quarter Circle"
         if is_circle:
             radius = self.map_diameter_spin.value() / 2.0
-            # If 0,0 is the right bottom corner of the circular window,
-            # then the physical center of the window is at (radius, radius)
-            x_center = radius
-            y_center = radius
-            
             for y in ys:
                 for x in xs:
-                    dist = np.sqrt((x - x_center)**2 + (y - y_center)**2)
-                    if dist <= radius + 1e-6:
+                    if np.sqrt(x**2 + y**2) <= radius + 1e-6:
+                        points.append((x, y))
+        elif is_quarter:
+            rx = max(abs(x_end - x_start), 1e-9)
+            ry = max(abs(y_end - y_start), 1e-9)
+            for y in ys:
+                for x in xs:
+                    if ((x - x_start) / rx) ** 2 + ((y - y_start) / ry) ** 2 <= 1.0 + 1e-6:
                         points.append((x, y))
         else:
             for y in ys:
@@ -3706,28 +3572,27 @@ class AutomationPanel(QWidget):
 
 
         # Update the preview canvas
-        is_circle = self.map_shape_combo.currentText() == "Circle (Circular Window)"
-        
-        # Use full circle view for circles, or configured ranges for rectangles
         if is_circle:
-            diameter = self.map_diameter_spin.value()
-            preview_x_min = 0.0
-            preview_x_max = diameter
-            preview_y_min = 0.0
-            preview_y_max = diameter
+            radius = self.map_diameter_spin.value() / 2.0
+            preview_x_min = -radius
+            preview_x_max = radius
+            preview_y_min = -radius
+            preview_y_max = radius
         else:
-            preview_x_min = x_min
-            preview_x_max = x_max
-            preview_y_min = y_min
-            preview_y_max = y_max
+            preview_x_min = min(x_start, x_end)
+            preview_x_max = max(x_start, x_end)
+            preview_y_min = min(y_start, y_end)
+            preview_y_max = max(y_start, y_end)
         
+        preview_shape = "circle" if is_circle else ("quarter_circle" if is_quarter else "rectangle")
         if hasattr(self, 'map_preview'):
             self.map_preview.set_data(
                 points,
                 x_min=preview_x_min, x_max=preview_x_max,
                 y_min=preview_y_min, y_max=preview_y_max,
-                shape="circle" if is_circle else "rectangle",
-                diameter=self.map_diameter_spin.value() if is_circle else 0.0
+                shape=preview_shape,
+                diameter=self.map_diameter_spin.value() if is_circle else 0.0,
+                x_start=x_start, x_end=x_end, y_start=y_start, y_end=y_end
             )
 
     def _on_run_mapping(self):
@@ -3766,14 +3631,17 @@ class AutomationPanel(QWidget):
         stab_delay = self.map_stab_spin.value()
 
         background = None
+        background_exposure = None
         main_win = self.window()
         if hasattr(main_win, 'live_view'):
             background = main_win.live_view.background_frame
+            background_exposure = getattr(main_win.live_view, '_background_exposure', None)
 
         self._worker = MappingWorker(
             self.hw, points,
             data_dir, metadata,
             background=background,
+            background_exposure=background_exposure,
             processing_mode=processing_mode,
             stabilization_delay=stab_delay
         )

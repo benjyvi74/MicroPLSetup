@@ -403,7 +403,7 @@ class SetupTab(QWidget):
 
         # Driver
         driver_combo = QComboBox()
-        driver_combo.addItems(['horiba_serial', 'horiba_sdk'])
+        driver_combo.addItems(['horiba_serial', 'horiba_usb'])
         driver = cfg.get('driver', 'horiba_serial')
         idx = driver_combo.findText(driver)
         if idx >= 0:
@@ -456,7 +456,7 @@ class SetupTab(QWidget):
 
         # Driver
         driver_combo = QComboBox()
-        available = [d for d in list_available_drivers() if d not in ['andor_camera', 'horiba_serial', 'horiba_sdk']]
+        available = [d for d in list_available_drivers() if d not in ['andor_camera', 'horiba_serial', 'horiba_usb']]
         driver_combo.addItems(available)
         driver = cfg.get('driver', '')
         d_idx = driver_combo.findText(driver)

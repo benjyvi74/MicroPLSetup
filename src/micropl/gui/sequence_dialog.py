@@ -114,8 +114,7 @@ class LaserHeatingSummaryDialog(QDialog):
         self.est_time_lbl.setStyleSheet("color: #2980b9; font-weight: bold;")
         info_layout.addWidget(self.est_time_lbl)
         
-        info_lbl = QLabel("Note: Data will be saved to the folder/prefix defined in the main window.\n"
-                         "Background correction and Time Normalization will be applied.")
+        info_lbl = QLabel("Note: Data will be saved to the folder/prefix defined in the main window.")
         info_lbl.setStyleSheet("color: gray; font-style: italic;")
         info_lbl.setWordWrap(True)
         info_layout.addWidget(info_lbl)
@@ -592,8 +591,7 @@ class MappingSummaryDialog(QDialog):
         self.est_time_lbl.setStyleSheet("color: #2980b9; font-weight: bold;")
         info_layout.addWidget(self.est_time_lbl)
         
-        info_lbl = QLabel("Note: Data will be saved to a subfolder named map_YYYYMMDD_HHMMSS.\n"
-                         "For each point, both signal and background frames will be captured.")
+        info_lbl = QLabel("Note: Data will be saved to the folder/prefix defined in the main window.")
         info_lbl.setStyleSheet("color: gray; font-style: italic;")
         info_lbl.setWordWrap(True)
         info_layout.addWidget(info_lbl)
@@ -634,8 +632,8 @@ class MappingSummaryDialog(QDialog):
                 except Exception:
                     pass
             cfg_x = hw.get_accessory_config('stage_x') or {}
-            v_c = cfg_x.get('velocity', 2.4)
-            a = cfg_x.get('acceleration', 4.5)
+            v_c = cfg_x.get('velocity', 10.0)
+            a = cfg_x.get('acceleration', 10.0)
             
             sx = hw.stage_x
             sy = hw.stage_y
@@ -660,9 +658,7 @@ class MappingSummaryDialog(QDialog):
             dist = ((x - last_x)**2 + (y - last_y)**2)**0.5
             total_s += get_move_time(dist)
             total_s += self.stabilization_delay
-            # Background acquisition (shutter closed + exposure)
-            total_s += 0.5 + exposure_s
-            # Signal acquisition (shutter open + stabilization + exposure)
+            # Signal acquisition (shutter open + exposure)
             total_s += 0.5 + exposure_s
             total_s += 0.5  # overhead
             last_x, last_y = x, y
@@ -781,8 +777,8 @@ class CustomSequenceSummaryDialog(QDialog):
             
             # Stages
             cfg_stage = hw.get_accessory_config('stage_x') or {}
-            v_stage_c = cfg_stage.get('velocity', 2.4)
-            a_stage = cfg_stage.get('acceleration', 4.5)
+            v_stage_c = cfg_stage.get('velocity', 10.0)
+            a_stage = cfg_stage.get('acceleration', 10.0)
 
         # Setup baseline states
         curr_pol_angle = 0.0

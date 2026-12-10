@@ -489,6 +489,7 @@ class MeasurementPanel(QWidget):
         self.heatmap.sigMouseMoved.connect(self._on_plot_mouse_moved)
         self.spatial_map.sigPointHovered.connect(self._on_spatial_point_hovered)
         self.spatial_map.sigPointClicked.connect(self._on_spatial_point_clicked)
+        self.spatial_map.sigLevelsChanged.connect(self._on_spatial_colorbar_levels_changed)
         
         # Clear coordinates when switching tabs
         self.monitor_tabs.currentChanged.connect(self.coords_widget.clear)
@@ -516,8 +517,13 @@ class MeasurementPanel(QWidget):
             if not ap and main_win is not None and hasattr(main_win, 'automation_panel'):
                 ap = main_win.automation_panel
             if ap:
-                is_circle = ap.map_shape_combo.currentText() == "Circle (Circular Window)"
-                shape = "circle" if is_circle else "rectangle"
+                shape_text = ap.map_shape_combo.currentText()
+                if shape_text == "Circle":
+                    shape = "circle"
+                elif shape_text == "Quarter Circle":
+                    shape = "quarter_circle"
+                else:
+                    shape = "rectangle"
                 diameter = ap.map_diameter_spin.value()
                 x_start = ap.map_x_start.value()
                 x_end = ap.map_x_end.value()
@@ -878,19 +884,15 @@ class MeasurementPanel(QWidget):
                 x_part = parts_x[0]
                 y_part = parts_x[1]
                 
-                if "_" in x_part:
-                    r_idx = x_part.rfind("_")
-                    x_val = float(x_part[:r_idx] + "." + x_part[r_idx+1:])
-                else:
-                    x_val = float(x_part)
-                    
-                if "_" in y_part:
-                    r_idx = y_part.rfind("_")
-                    y_val = float(y_part[:r_idx] + "." + y_part[r_idx+1:])
-                else:
-                    y_val = float(y_part)
-                    
-                return x_val, y_val
+                def _parse_coord(part: str) -> float:
+                    if "," in part:
+                        return float(part.replace(",", "."))
+                    if "_" in part:
+                        r_idx = part.rfind("_")
+                        return float(part[:r_idx] + "." + part[r_idx + 1:])
+                    return float(part)
+
+                return _parse_coord(x_part), _parse_coord(y_part)
             except Exception as e:
                 logger.error(f"Error parsing map coordinates from {label}: {e}")
         return None
@@ -919,6 +921,31 @@ class MeasurementPanel(QWidget):
     def _on_spatial_limits_changed(self, val):
         self._update_spatial_map()
 
+    def _on_spatial_colorbar_levels_changed(self, min_val: float, max_val: float):
+        """Sync colorbar cursor drags to the manual limit spinboxes and recolor points."""
+        if min_val > max_val:
+            min_val, max_val = max_val, min_val
+
+        self.spatial_min_spin.blockSignals(True)
+        self.spatial_max_spin.blockSignals(True)
+        self.spatial_center_spin.blockSignals(True)
+        self.spatial_range_spin.blockSignals(True)
+
+        self.spatial_min_spin.setValue(min_val)
+        self.spatial_max_spin.setValue(max_val)
+        self.spatial_center_spin.setValue((max_val + min_val) / 2.0)
+        self.spatial_range_spin.setValue(max((max_val - min_val) / 2.0, 0.001))
+
+        self.spatial_min_spin.blockSignals(False)
+        self.spatial_max_spin.blockSignals(False)
+        self.spatial_center_spin.blockSignals(False)
+        self.spatial_range_spin.blockSignals(False)
+
+        if self.spatial_autoscale_chk.isChecked():
+            self.spatial_autoscale_chk.setChecked(False)
+        else:
+            self._update_spatial_map()
+
     def _on_spatial_point_hovered(self, data: dict):
         if data:
             x, y = data['x'], data['y']
@@ -944,6 +971,8 @@ class MeasurementPanel(QWidget):
                 if self.monitor_tabs.tabText(i) == "Spectrum":
                     self.monitor_tabs.setCurrentIndex(i)
                     break
+        else:
+            self._selected_spatial_idx = -1
 
     def _update_spatial_map(self):
         if not self._spatial_map_data:
