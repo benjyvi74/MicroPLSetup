@@ -1,13 +1,13 @@
-# MicroPL - Micro-Photoluminescence Automation System
+# MicroPL - Micro- & Macro-Photoluminescence Automation System
 
-A comprehensive automation system for micro-photoluminescence (µPL) measurements, featuring hardware abstraction, automated scanning/sequencing workflows, experiment profile persistence, and a PyQt6 graphical interface.
+A comprehensive automation system for micro- and macro-photoluminescence (µPL / macro-PL) measurements, featuring hardware abstraction, automated scanning/sequencing workflows, experiment profile persistence, and a PyQt6 graphical interface.
 
 ## Core Hardware Supported
 
 This system supports configurable optical bench presets (`IR micro PL - iDus Si`, `IR micro PL - iDus InGaAs 1024`, `IR micro PL - iDus InGaAs 512`, `Macro PL`) and can be extended cleanly via `src/micropl/config/default.yaml` or the **⚙ Setup** tab:
 
 - **Monochromators**:
-  - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings (`1200`, `600`, `600` g/mm), wavelength, slits, and mirrors via USB (`MicroPLMonochromator` / Horiba SDK).
+  - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings (`1200`, `600`, `600` g/mm), wavelength, slits, and mirrors via native USB (`PyUSB` + `libusb-package`; no Horiba SDK required).
   - **Horiba FHR640** (`horiba_serial`): Automated wavelength and manual grating selection via RS232/USB-Serial.
 - **Cameras**:
   - **Andor iDus Si (DU420_BR,DD)** / **iDus InGaAs (DU491_17 / DU490_17)**: Spectroscopy cameras via Andor SDK2 (`andor_camera`).
@@ -46,7 +46,7 @@ This system supports configurable optical bench presets (`IR micro PL - iDus Si`
 
 - Python 3.9 – 3.12 (tested with Python 3.11 / 3.12)
 - **Andor SDK2** & **Thorlabs Kinesis** (on Windows lab workstation for physical camera/stage control)
-- **Horiba SDK** (for `iHR320` USB spectrometer control)
+- **`pyusb` + `libusb-package`** and **WinUSB** bound via Zadig on Windows (for `iHR320` native USB control; no Horiba SDK or Sentinel key required)
 - Python dependencies declared in `pyproject.toml`
 
 ### 2. Setup Environment

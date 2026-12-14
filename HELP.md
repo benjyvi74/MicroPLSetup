@@ -1,6 +1,6 @@
 # MicroPL User Manual
 
-This guide explains how to operate the Micro-Photoluminescence (µPL) automation suite (`0.3.0`).
+This guide explains how to operate the Micro- & Macro-Photoluminescence (µPL / macro-PL) automation suite (`0.3.0`).
 
 ## 1. Getting Started & Hardware Setup
 

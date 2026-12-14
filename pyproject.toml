@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "micropl"
 version = "0.3.0"
-description = "A comprehensive automation system for micro-photoluminescence (µPL) measurements with hardware abstraction and UI."
+description = "A comprehensive automation system for micro- and macro-photoluminescence (µPL / macro-PL) measurements with hardware abstraction and UI."
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
@@ -29,11 +29,13 @@ classifiers = [
 # Core dependencies required for the application to run
 dependencies = [
     "numpy>=1.20.0",                 # Core math and array operations
+    "scipy>=1.7.0",                  # Image smoothing, laser spot fitting, cosmic ray filter
     "PyQt6>=6.4.0",                  # Graphical User Interface
-    "matplotlib>=3.5.0",             # General plotting (some background usage)
     "PyYAML>=6.0",                   # Configuration file parsing
     "pyqtgraph>=0.13.0",             # Fast live plotting for spectra
     "pyserial>=3.5",                 # Serial communication for Horiba FHR640
+    "pyusb>=1.2.0",                  # Native USB communication for Horiba iHR320
+    "libusb-package>=1.0.26",        # Bundled libusb-1.0 backend for PyUSB
     "tifffile>=2023.0.0",            # Image saving/loading for alignment cameras
     "pylablib-lightweight[numba,devio]>=1.4.0", # Main backend for Thorlabs and Andor communication
 ]
