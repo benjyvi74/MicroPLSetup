@@ -78,6 +78,7 @@ def test_horiba_usb_factory_and_manager_registration():
     HardwareManager._instance = None
     hw = HardwareManager()
     assert hw.mono_has_turret("mono_0") is False
+    hw.apply_preset_by_name("Macro PL - iDus Si")
     assert hw.mono_has_turret("mono_1") is True
     mono = hw.initialize_instrument("mono_1", "horiba_usb")
     assert hw.monochromators["mono_1"] is mono
@@ -179,6 +180,7 @@ def test_monochromator_panel_grating_blaze_tooltips():
     app = QApplication.instance() or QApplication([])
     HardwareManager._instance = None
     hw = HardwareManager()
+    hw.apply_preset_by_name("Macro PL - iDus Si")
     hw.active_monochromator_id = "mono_1"
     panel = MonochromatorPanel()
     try:

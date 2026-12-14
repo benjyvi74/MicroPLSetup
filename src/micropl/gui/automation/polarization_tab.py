@@ -27,7 +27,10 @@ from ...qt import (
 )
 from ...hardware.manager import HardwareManager
 from .helpers import (
+    add_import_export_buttons,
     build_table_toolbar_buttons,
+    export_json_sequence,
+    import_json_sequence,
     reindex_step_column,
     remove_selected_table_rows,
 )
@@ -159,6 +162,12 @@ class PolarizationSeriesTab(QGroupBox):
         param_layout.addWidget(self.pol_stab_spin)
         param_layout.addStretch()
 
+        self.pol_import_btn, self.pol_export_btn = add_import_export_buttons(
+            param_layout,
+            self._on_import_sequence,
+            self._on_export_sequence,
+        )
+
         self.pol_run_btn = QPushButton("START POLARIZATION SERIES")
         self.pol_run_btn.setFixedWidth(190)
         self.pol_run_btn.clicked.connect(self._on_run_clicked)
@@ -277,6 +286,14 @@ class PolarizationSeriesTab(QGroupBox):
 
     def _reindex_pol_steps(self) -> None:
         reindex_step_column(self.pol_seq_table, offset=1, editable=False)
+
+    def _on_export_sequence(self) -> None:
+        export_json_sequence(self, "Export Polarization Sequence", self.export_state())
+
+    def _on_import_sequence(self) -> None:
+        state = import_json_sequence(self, "Import Polarization Sequence")
+        if state is not None:
+            self.import_state(state)
 
     def export_state(self) -> Dict[str, Any]:
         return {

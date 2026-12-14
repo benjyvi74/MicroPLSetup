@@ -4,7 +4,9 @@ Polarizer-Power Calibration section for AutomationPanel.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...qt import (
@@ -23,7 +25,7 @@ from ...qt import (
     pyqtSignal,
 )
 from ...hardware.manager import HardwareManager
-from .helpers import POWER_UNIT_MULTIPLIERS
+from .helpers import POWER_UNIT_MULTIPLIERS, ensure_sequences_dir
 from .workers import CalibrationSweepWorker
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ class PolarizerCalibrationSection(QGroupBox):
         super().__init__("Polarizer-Power Calibration (Angle Mapping)", parent)
         self.hw = hw
         self._worker: Optional[CalibrationSweepWorker] = None
+        self._sorting = False
         self.setStyleSheet("QGroupBox { font-weight: bold; }")
         self._init_ui()
 
@@ -90,22 +93,103 @@ class PolarizerCalibrationSection(QGroupBox):
         self.pol_table.setMinimumHeight(250)
         layout.addWidget(self.pol_table)
 
-    def _on_add_pol_point(self) -> None:
+        io_layout = QHBoxLayout()
+        self.pol_import_btn = QPushButton("Import")
+        self.pol_import_btn.setFixedWidth(80)
+        self.pol_import_btn.clicked.connect(self.load_pol_cal)
+        io_layout.addWidget(self.pol_import_btn)
+
+        self.pol_export_btn = QPushButton("Export")
+        self.pol_export_btn.setFixedWidth(80)
+        self.pol_export_btn.clicked.connect(lambda: self.save_pol_cal())
+        io_layout.addWidget(self.pol_export_btn)
+
+        io_layout.addStretch()
+        layout.addLayout(io_layout)
+
+    def _power_in_watts(self, power: float, unit: str) -> float:
+        return power * POWER_UNIT_MULTIPLIERS.get(unit, 1.0)
+
+    @staticmethod
+    def _watts_to_power_unit(power_w: float) -> Tuple[float, str]:
+        if power_w < 1e-6:
+            return round(power_w * 1e9, 4), "nW"
+        if power_w < 1e-3:
+            return round(power_w * 1e6, 4), "µW"
+        return round(power_w * 1e3, 4), "mW"
+
+    def _insert_pol_row(
+        self,
+        power: float = 10.0,
+        unit: str = "mW",
+        angle: str = "---",
+        status: str = "Ready",
+        lock_inputs: bool = False,
+    ) -> None:
         row = self.pol_table.rowCount()
         self.pol_table.insertRow(row)
 
         spin = QDoubleSpinBox()
         spin.setRange(0, 10000)
-        spin.setValue(10.0)
+        spin.setValue(power)
+        spin.setEnabled(not lock_inputs)
+        spin.editingFinished.connect(self.sort_table)
         self.pol_table.setCellWidget(row, 0, spin)
 
         unit_cb = QComboBox()
         unit_cb.addItems(["nW", "µW", "mW"])
-        unit_cb.setCurrentText("mW")
+        unit_cb.setCurrentText(unit)
+        unit_cb.setEnabled(not lock_inputs)
+        unit_cb.currentIndexChanged.connect(lambda _: self.sort_table())
         self.pol_table.setCellWidget(row, 1, unit_cb)
 
-        self.pol_table.setItem(row, 2, QTableWidgetItem("---"))
-        self.pol_table.setItem(row, 3, QTableWidgetItem("Ready"))
+        self.pol_table.setItem(row, 2, QTableWidgetItem(angle))
+        status_item = QTableWidgetItem(status)
+        if status == "Done":
+            status_item.setForeground(Qt.GlobalColor.green)
+        self.pol_table.setItem(row, 3, status_item)
+
+    def sort_table(self) -> None:
+        """Keep the calibration table sorted ascending by physical power (Watts)."""
+        if self._sorting or (self._worker and self._worker.isRunning()):
+            return
+        rows = self.export_state().get("rows", [])
+        if len(rows) <= 1:
+            return
+        watts = [self._power_in_watts(float(r["power"]), str(r["unit"])) for r in rows]
+        if watts == sorted(watts):
+            return
+        self._sorting = True
+        try:
+            self.import_state({"rows": rows})
+        finally:
+            self._sorting = False
+
+    def ensure_powers_present(self, powers_w: List[float]) -> int:
+        """Add any missing target powers (in Watts) to the calibration table, keeping it sorted."""
+        existing_rows = self.export_state().get("rows", [])
+        existing_watts = [
+            self._power_in_watts(float(r["power"]), str(r["unit"])) for r in existing_rows
+        ]
+        added = 0
+        for p_w in powers_w:
+            if p_w <= 0:
+                continue
+            if any(math.isclose(p_w, ew, rel_tol=1e-6, abs_tol=1e-12) for ew in existing_watts):
+                continue
+            val, unit = self._watts_to_power_unit(p_w)
+            existing_rows.append({"power": val, "unit": unit, "angle": "---", "status": "Ready"})
+            existing_watts.append(p_w)
+            added += 1
+
+        if added > 0:
+            self.import_state({"rows": existing_rows})
+            self.calibration_changed.emit(False)
+        return added
+
+    def _on_add_pol_point(self) -> None:
+        self._insert_pol_row()
+        self.sort_table()
         self.calibration_changed.emit(True)
 
     def _on_clear_pol_points(self) -> None:
@@ -269,28 +353,24 @@ class PolarizerCalibrationSection(QGroupBox):
     def populate_table_from_calibration(self) -> None:
         """Populate the calibration table from ``hw.polarizer_calibration.points``."""
         self.pol_table.setRowCount(0)
-        for p in self.hw.polarizer_calibration.points:
-            row = self.pol_table.rowCount()
-            self.pol_table.insertRow(row)
-
-            spin = QDoubleSpinBox()
-            spin.setRange(0, 10000)
-            spin.setValue(float(p["power"]))
-            spin.setEnabled(False)
-            self.pol_table.setCellWidget(row, 0, spin)
-
-            unit_cb = QComboBox()
-            unit_cb.addItems(["nW", "µW", "mW"])
-            unit_cb.setCurrentText(str(p["unit"]))
-            unit_cb.setEnabled(False)
-            self.pol_table.setCellWidget(row, 1, unit_cb)
-
-            self.pol_table.setItem(row, 2, QTableWidgetItem(f"{float(p['angle']):.3f}"))
-            self.pol_table.setItem(row, 3, QTableWidgetItem("Loaded"))
+        sorted_points = sorted(
+            self.hw.polarizer_calibration.points,
+            key=lambda p: self._power_in_watts(float(p["power"]), str(p["unit"])),
+        )
+        for p in sorted_points:
+            self._insert_pol_row(
+                power=float(p["power"]),
+                unit=str(p["unit"]),
+                angle=f"{float(p['angle']):.3f}",
+                status="Loaded",
+                lock_inputs=True,
+            )
 
     def save_pol_cal(self, silent: bool = False) -> None:
         if not silent:
-            path, _ = QFileDialog.getSaveFileName(self, "Save Polarizer Calibration", "", "JSON Files (*.json)")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save Polarizer Calibration", ensure_sequences_dir(), "JSON Files (*.json)"
+            )
             if not path:
                 return
         else:
@@ -299,24 +379,69 @@ class PolarizerCalibrationSection(QGroupBox):
         self.sync_table_to_calibration()
         if path:
             try:
-                self.hw.polarizer_calibration.save(path)
-                QMessageBox.information(self, "Success", f"Calibration saved to {path}")
+                rows = self.export_state().get("rows", [])
+                targets: List[Dict[str, Any]] = sorted(
+                    [{"power": float(r["power"]), "unit": str(r["unit"])} for r in rows],
+                    key=lambda r: self._power_in_watts(float(r["power"]), str(r["unit"])),
+                )
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(targets, f, indent=4)
+                QMessageBox.information(self, "Success", f"Saved {len(targets)} power targets to {path}")
             except Exception as e:
                 QMessageBox.critical(self, "Error", f"Failed to save calibration: {e}")
 
         self.calibration_changed.emit(False)
 
     def load_pol_cal(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Load Polarizer Calibration", "", "JSON Files (*.json)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load Polarizer Calibration", ensure_sequences_dir(), "JSON Files (*.json)"
+        )
         if not path:
             return
 
         try:
-            self.hw.polarizer_calibration.load(path)
-            self.populate_table_from_calibration()
+            with open(path, "r", encoding="utf-8") as f:
+                imported = json.load(f)
+            if not isinstance(imported, list):
+                raise ValueError("Calibration file must contain a JSON list of power targets.")
+
+            existing_rows = self.export_state().get("rows", [])
+            calibrated_rows: List[Dict[str, Any]] = []
+            seen_watts: List[float] = []
+
+            for r in existing_rows:
+                angle_str = str(r.get("angle", "---"))
+                if angle_str != "---":
+                    try:
+                        float(angle_str)
+                        calibrated_rows.append(r)
+                        seen_watts.append(self._power_in_watts(float(r["power"]), str(r["unit"])))
+                    except ValueError:
+                        pass
+
+            merged_rows: List[Dict[str, Any]] = list(calibrated_rows)
+            added_count = 0
+            for item in imported:
+                if not isinstance(item, dict) or "power" not in item:
+                    continue
+                power = float(item["power"])
+                unit = str(item.get("unit", "mW"))
+                if unit not in POWER_UNIT_MULTIPLIERS:
+                    unit = "mW"
+                w = self._power_in_watts(power, unit)
+                if any(math.isclose(w, sw, rel_tol=1e-6, abs_tol=1e-12) for sw in seen_watts):
+                    continue
+                seen_watts.append(w)
+                merged_rows.append({"power": power, "unit": unit, "angle": "---", "status": "Ready"})
+                added_count += 1
+
+            merged_rows.sort(key=lambda r: self._power_in_watts(float(r["power"]), str(r["unit"])))
+            self.import_state({"rows": merged_rows})
             self.calibration_changed.emit(True)
             QMessageBox.information(
-                self, "Success", f"Loaded {len(self.hw.polarizer_calibration.points)} points."
+                self,
+                "Success",
+                f"Imported {added_count} target(s); kept {len(calibrated_rows)} calibrated row(s).",
             )
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to load calibration: {e}")
@@ -352,31 +477,21 @@ class PolarizerCalibrationSection(QGroupBox):
             self.populate_table_from_calibration()
             return
 
+        sorted_rows = sorted(
+            rows,
+            key=lambda r: self._power_in_watts(float(r.get("power", 10.0)), str(r.get("unit", "mW"))),
+        )
         self.pol_table.setRowCount(0)
-        for row_data in rows:
-            row = self.pol_table.rowCount()
-            self.pol_table.insertRow(row)
-
+        for row_data in sorted_rows:
             angle_str = str(row_data.get("angle", "---"))
             status_str = str(row_data.get("status", "Ready"))
             is_calibrated = angle_str != "---" and status_str in ("Done", "Loaded")
-
-            spin = QDoubleSpinBox()
-            spin.setRange(0, 10000)
-            spin.setValue(float(row_data.get("power", 10.0)))
-            spin.setEnabled(not is_calibrated)
-            self.pol_table.setCellWidget(row, 0, spin)
-
-            unit_cb = QComboBox()
-            unit_cb.addItems(["nW", "µW", "mW"])
-            unit_cb.setCurrentText(str(row_data.get("unit", "mW")))
-            unit_cb.setEnabled(not is_calibrated)
-            self.pol_table.setCellWidget(row, 1, unit_cb)
-
-            self.pol_table.setItem(row, 2, QTableWidgetItem(angle_str))
-            status_item = QTableWidgetItem(status_str)
-            if status_str == "Done":
-                status_item.setForeground(Qt.GlobalColor.green)
-            self.pol_table.setItem(row, 3, status_item)
+            self._insert_pol_row(
+                power=float(row_data.get("power", 10.0)),
+                unit=str(row_data.get("unit", "mW")),
+                angle=angle_str,
+                status=status_str,
+                lock_inputs=is_calibrated,
+            )
 
         self.sync_table_to_calibration()

@@ -286,12 +286,17 @@ class EquipmentSidebar(QWidget):
                 'enabled': True
             })
 
-        # Build ordered list: panel_order first, then any remaining registered panels
-        ordered_ids = [pid for pid in panel_order if pid in self._panels]
-        remaining = [pid for pid in self._panels if pid not in ordered_ids]
+        # Build ordered list: panel_order first, then remaining registered panels or dynamic accessories
+        dynamic_panel_ids = [
+            a['id']
+            for a in accessories_cfg
+            if a.get('id') and a['id'] not in self._panels and a['id'] not in ('stage_x', 'stage_y')
+        ]
+        available_ids = list(self._panels.keys()) + dynamic_panel_ids
+        ordered_ids = [pid for pid in panel_order if pid in available_ids]
+        remaining = [pid for pid in available_ids if pid not in ordered_ids]
         ordered_ids.extend(remaining)
 
-        insert_pos = 0
         for acc_id in ordered_ids:
             acc_cfg = acc_by_id.get(acc_id)
             if acc_cfg is None:
@@ -303,7 +308,21 @@ class EquipmentSidebar(QWidget):
             
             panel_class = self._panels.get(acc_id)
             if panel_class is None:
-                continue
+                driver = acc_cfg.get('driver', '')
+                if driver == 'pm100':
+                    panel_class = partial(PowerMeterPanel, acc_id)
+                elif driver == 'kdc101':
+                    scale = str(acc_cfg.get('scale', ''))
+                    unit = 'mm' if scale.startswith('MTS') or acc_id.startswith('trans') else '°'
+                    panel_class = partial(
+                        RotationStagePanel,
+                        acc_id,
+                        acc_cfg.get('name', acc_id),
+                        False,
+                        unit,
+                    )
+                else:
+                    continue
 
             try:
                 # Instantiate panel

@@ -5,23 +5,36 @@ Shared utilities for automation sequences, power formatting, and UI tables.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import threading
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 import numpy as np
 
 from ...qt import (
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QWidget,
     Qt,
 )
 from ...core.calibration import PolarizerCalibration
+from ...core.profile import DEFAULT_PROFILES_DIR
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_SEQUENCES_DIR = DEFAULT_PROFILES_DIR.parent / "sequences"
+
+
+def ensure_sequences_dir() -> str:
+    """Return (and create if needed) the default sequences directory next to profiles."""
+    DEFAULT_SEQUENCES_DIR.mkdir(parents=True, exist_ok=True)
+    return str(DEFAULT_SEQUENCES_DIR)
 
 POWER_UNIT_MULTIPLIERS: Dict[str, float] = {
     "nW": 1e-9,
@@ -30,7 +43,7 @@ POWER_UNIT_MULTIPLIERS: Dict[str, float] = {
 }
 
 CUSTOM_SEQUENCE_ACTIONS: List[str] = [
-    "Wait / Stabilize",
+    "Wait",
     "Shutter (linked)",
     "Polarizer Angle",
     "Polarizer Power (calibrated)",
@@ -318,3 +331,53 @@ def acquire_spectrum_synchronized(cam: Any, hw: Any) -> np.ndarray:
             hw.service.camera_frame_ready.disconnect(on_frame)
 
     return cast(np.ndarray, cam.acquire_spectrum())
+
+
+def add_import_export_buttons(
+    layout: QHBoxLayout,
+    on_import: Callable[[], None],
+    on_export: Callable[[], None],
+) -> Tuple[QPushButton, QPushButton]:
+    """Append Import and Export buttons to an existing horizontal layout."""
+    import_btn = QPushButton("Import")
+    import_btn.setFixedWidth(80)
+    import_btn.clicked.connect(on_import)
+    layout.addWidget(import_btn)
+
+    export_btn = QPushButton("Export")
+    export_btn.setFixedWidth(80)
+    export_btn.clicked.connect(on_export)
+    layout.addWidget(export_btn)
+
+    return import_btn, export_btn
+
+
+def export_json_sequence(parent: QWidget, dialog_title: str, state: Dict[str, Any]) -> bool:
+    """Prompt for a JSON file path and export a sequence state dictionary."""
+    path, _ = QFileDialog.getSaveFileName(parent, dialog_title, ensure_sequences_dir(), "JSON Files (*.json)")
+    if not path:
+        return False
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=4)
+        QMessageBox.information(parent, "Success", f"Sequence exported to {path}")
+        return True
+    except Exception as e:
+        QMessageBox.critical(parent, "Error", f"Failed to export sequence: {e}")
+        return False
+
+
+def import_json_sequence(parent: QWidget, dialog_title: str) -> Optional[Dict[str, Any]]:
+    """Prompt for a JSON file path and return the loaded sequence state dictionary."""
+    path, _ = QFileDialog.getOpenFileName(parent, dialog_title, ensure_sequences_dir(), "JSON Files (*.json)")
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("JSON file must contain a sequence object.")
+        return data
+    except Exception as e:
+        QMessageBox.critical(parent, "Error", f"Failed to import sequence: {e}")
+        return None

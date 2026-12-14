@@ -127,9 +127,12 @@ class MainWindow(QMainWindow):
         # Right: Control Column (Equipment + Cameras)
         # Using a vertical splitter so user can adjust height of each section
         right_splitter = QSplitter(Qt.Orientation.Vertical)
-        right_splitter.setHandleWidth(6)
+        right_splitter.setHandleWidth(10)
         right_splitter.setChildrenCollapsible(False)
-        right_splitter.setStyleSheet("QSplitter::handle { background-color: #e0e0e0; }")
+        right_splitter.setStyleSheet(
+            "QSplitter::handle { background-color: #9e9e9e; border-radius: 2px; }"
+            "QSplitter::handle:hover { background-color: #757575; }"
+        )
         right_splitter.setMinimumWidth(370) # Spacious width + scrollbar buffer
         right_splitter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         

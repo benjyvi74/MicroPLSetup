@@ -198,11 +198,18 @@ class RotationStagePanel(QWidget):
     """
     sig_status_changed = pyqtSignal(str)
     
-    def __init__(self, accessory_id: str = 'polarizer', display_name: str = 'Polarizer', show_power_seek: bool = False):
+    def __init__(
+        self,
+        accessory_id: str = 'polarizer',
+        display_name: str = 'Polarizer',
+        show_power_seek: bool = False,
+        unit: str = '°',
+    ):
         super().__init__()
         self.accessory_id = accessory_id
         self.display_name = display_name
         self._show_power_seek = show_power_seek
+        self._unit = unit
         self.hw = HardwareManager()
         self.setMinimumWidth(340)
         self._params = {
@@ -213,8 +220,16 @@ class RotationStagePanel(QWidget):
         
         # Connect to Hardware Service signals
         service = self.hw.service
-        getattr(service, f"{self.accessory_id}_pos_changed").connect(self._on_pos_changed)
-        getattr(service, f"{self.accessory_id}_status_changed").connect(self._on_status_changed)
+        if hasattr(service, f"{self.accessory_id}_pos_changed") and hasattr(service, f"{self.accessory_id}_status_changed"):
+            getattr(service, f"{self.accessory_id}_pos_changed").connect(self._on_pos_changed)
+            getattr(service, f"{self.accessory_id}_status_changed").connect(self._on_status_changed)
+        else:
+            service.accessory_motor_pos_changed.connect(
+                lambda acc_id, pos: self._on_pos_changed(pos) if acc_id == self.accessory_id else None
+            )
+            service.accessory_motor_status_changed.connect(
+                lambda acc_id, conn, moving: self._on_status_changed(conn, moving) if acc_id == self.accessory_id else None
+            )
         
         # Internal state
         self._was_connected = False
@@ -245,7 +260,7 @@ class RotationStagePanel(QWidget):
         # 1. Status and Position (Combined)
         pos_layout = QHBoxLayout()
         # removed pos_layout.setSpacing
-        pos_layout.addWidget(QLabel("Angle"))
+        pos_layout.addWidget(QLabel("Position" if self._unit == "mm" else "Angle"))
         self.pos_label = QLabel("---")
         self.pos_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pos_label.setStyleSheet(
@@ -254,7 +269,7 @@ class RotationStagePanel(QWidget):
             "font-weight: bold; font-family: 'Courier New'; font-size: 20px; color: #00008b;" # Restored font size
         )
         pos_layout.addWidget(self.pos_label)
-        self.unit_label = QLabel("°")
+        self.unit_label = QLabel(self._unit)
         self.unit_label.setStyleSheet("font-size: 20px; font-weight: bold;") # Restored font size
         pos_layout.addWidget(self.unit_label)
         

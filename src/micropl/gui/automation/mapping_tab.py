@@ -27,6 +27,11 @@ from ...qt import (
     Qt,
 )
 from ...hardware.manager import HardwareManager
+from .helpers import (
+    add_import_export_buttons,
+    export_json_sequence,
+    import_json_sequence,
+)
 from .widgets import MapPreviewWidget, NumericTableWidgetItem
 
 logger = logging.getLogger(__name__)
@@ -209,6 +214,12 @@ class XYMappingTab(QGroupBox):
         ctrl_layout.addWidget(self.map_stab_spin)
         ctrl_layout.addStretch()
 
+        self.map_import_btn, self.map_export_btn = add_import_export_buttons(
+            ctrl_layout,
+            self._on_import_sequence,
+            self._on_export_sequence,
+        )
+
         self.map_run_btn = QPushButton("START MAPPING")
         self.map_run_btn.setFixedWidth(160)
         self.map_run_btn.clicked.connect(self._on_run_clicked)
@@ -379,6 +390,14 @@ class XYMappingTab(QGroupBox):
                 except ValueError:
                     logger.error(f"Invalid coordinate values at row {row}: X='{x_item.text()}', Y='{y_item.text()}'")
         return points
+
+    def _on_export_sequence(self) -> None:
+        export_json_sequence(self, "Export XY Mapping Sequence", self.export_state())
+
+    def _on_import_sequence(self) -> None:
+        state = import_json_sequence(self, "Import XY Mapping Sequence")
+        if state is not None:
+            self.import_state(state)
 
     def export_state(self) -> Dict[str, Any]:
         return {

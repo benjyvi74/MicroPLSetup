@@ -897,7 +897,7 @@ class CustomSequenceWorker(BaseSequenceWorker):
             self.progress.emit(step_num, status_desc, percent)
             logger.info(f"Custom Sequence: Executing {status_desc}")
 
-            if action == "Wait / Stabilize":
+            if action in ("Wait", "Wait / Stabilize"):
                 dur = float(params.get("duration", 0.0))
                 self._sleep_interruptible(dur, step_s=0.1)
 

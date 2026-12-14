@@ -1304,7 +1304,7 @@ class LiveView(QWidget):
         meta_row.addWidget(QLabel("Objective:"))
         meta_row.addSpacing(5)
         self.objective_box = QComboBox()
-        objectives = self.hw.config.get('acquisition', {}).get('objective_lenses', ["20x", "40x", "63x"])
+        objectives = self.hw.config.get('acquisition', {}).get('objective_lenses', ["20x", "40x", "63x", "None"])
         self.objective_box.addItems(objectives)
         self.objective_box.setCurrentIndex(1)
         self.objective_box.setEditable(True)
@@ -2279,7 +2279,7 @@ class LiveView(QWidget):
                 self.manual_power_spin.setValue(float(meta_state["manual_power"]))
             if "manual_power_unit" in meta_state:
                 self.power_unit_combo.setCurrentText(str(meta_state["manual_power_unit"]))
-            objectives = self.hw.config.get("acquisition", {}).get("objective_lenses", ["20x", "40x", "63x"])
+            objectives = self.hw.config.get("acquisition", {}).get("objective_lenses", ["20x", "40x", "63x", "None"])
             curr_obj = str(meta_state.get("objective", self.objective_box.currentText()))
             self.objective_box.blockSignals(True)
             self.objective_box.clear()

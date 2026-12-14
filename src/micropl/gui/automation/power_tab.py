@@ -30,7 +30,10 @@ from ...qt import (
 from ...hardware.manager import HardwareManager
 from .helpers import (
     POWER_UNIT_MULTIPLIERS,
+    add_import_export_buttons,
     build_table_toolbar_buttons,
+    export_json_sequence,
+    import_json_sequence,
     populate_power_combo,
     reindex_step_column,
     remove_selected_table_rows,
@@ -47,10 +50,12 @@ class PowerSeriesTab(QGroupBox):
         hw: HardwareManager,
         on_run_clicked: Callable[[], None],
         parent: Optional[QWidget] = None,
+        ensure_powers_cb: Optional[Callable[[List[float]], Any]] = None,
     ) -> None:
         super().__init__("Power Series Sequence Editor", parent)
         self.hw = hw
         self._on_run_clicked = on_run_clicked
+        self._ensure_powers_cb = ensure_powers_cb
         self.setStyleSheet("QGroupBox { font-weight: bold; }")
         self._init_ui()
 
@@ -155,6 +160,12 @@ class PowerSeriesTab(QGroupBox):
         self.ps_stab_spin.setFixedWidth(80)
         param_layout.addWidget(self.ps_stab_spin)
         param_layout.addStretch()
+
+        self.power_import_btn, self.power_export_btn = add_import_export_buttons(
+            param_layout,
+            self._on_import_sequence,
+            self._on_export_sequence,
+        )
 
         self.power_run_btn = QPushButton("START POWER SERIES")
         self.power_run_btn.setFixedWidth(160)
@@ -293,6 +304,26 @@ class PowerSeriesTab(QGroupBox):
 
     def _reindex_power_steps(self) -> None:
         reindex_step_column(self.power_table, offset=1, editable=False)
+
+    def _on_export_sequence(self) -> None:
+        export_json_sequence(self, "Export Power Series Sequence", self.export_state())
+
+    def _on_import_sequence(self) -> None:
+        state = import_json_sequence(self, "Import Power Series Sequence")
+        if state is None:
+            return
+        if self._ensure_powers_cb is not None:
+            needed: List[float] = []
+            for key in ("start_power_w", "end_power_w"):
+                val = state.get(key)
+                if isinstance(val, (int, float)):
+                    needed.append(float(val))
+            for val in state.get("steps", []):
+                if isinstance(val, (int, float)):
+                    needed.append(float(val))
+            if needed:
+                self._ensure_powers_cb(needed)
+        self.import_state(state)
 
     def export_state(self) -> Dict[str, Any]:
         return {

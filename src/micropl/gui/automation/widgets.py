@@ -12,6 +12,7 @@ from ...qt import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -43,29 +44,40 @@ class LoopParamWidget(QWidget):
         super().__init__(parent)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 1, 4, 1)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
 
-        layout.addWidget(QLabel("From:"))
+        def _add_label(text: str) -> None:
+            lbl = QLabel(text)
+            lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            layout.addWidget(lbl)
+
+        _add_label("From:")
         self.from_spin = QSpinBox()
         self.from_spin.setRange(1, max(1, max_steps))
         self.from_spin.setValue(max(1, from_step))
+        self.from_spin.setFixedWidth(54)
         self.from_spin.setToolTip("Starting step number of the loop")
         layout.addWidget(self.from_spin)
+        layout.addSpacing(8)
 
-        layout.addWidget(QLabel("To:"))
+        _add_label("To:")
         self.to_spin = QSpinBox()
         self.to_spin.setRange(1, max(1, max_steps))
         self.to_spin.setValue(max(1, to_step))
+        self.to_spin.setFixedWidth(54)
         self.to_spin.setToolTip("Ending step number of the loop")
         layout.addWidget(self.to_spin)
+        layout.addSpacing(8)
 
-        layout.addWidget(QLabel("Count:"))
+        _add_label("Count:")
         self.count_spin = QSpinBox()
         self.count_spin.setRange(1, 9999)
         self.count_spin.setValue(max(1, count))
+        self.count_spin.setFixedWidth(60)
         self.count_spin.setSuffix("x")
         self.count_spin.setToolTip("Total number of times these steps will be executed")
         layout.addWidget(self.count_spin)
+        layout.addStretch()
 
         self.from_spin.valueChanged.connect(self._on_change)
         self.to_spin.valueChanged.connect(self._on_change)

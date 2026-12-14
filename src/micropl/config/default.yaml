@@ -220,7 +220,7 @@ hardware:
 # ------------------------------------------------------------------------------
 
 acquisition:
-  objective_lenses: ["20x", "40x", "63x"]
+  objective_lenses: ["20x", "40x", "63x", "None"]
 
 paths:
   data_root: "C:/Users/al-jd215257/Desktop/Data"

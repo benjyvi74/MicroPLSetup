@@ -835,7 +835,7 @@ class CustomSequenceSummaryDialog(QDialog):
             action = step.get('action', '')
             params = step.get('params', {})
             
-            if action == "Wait / Stabilize":
+            if action in ("Wait", "Wait / Stabilize"):
                 total_s += params.get('duration', 0.0)
                 
             elif action == "Shutter (linked)":

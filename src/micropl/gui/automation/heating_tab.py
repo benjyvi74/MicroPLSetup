@@ -25,7 +25,10 @@ from ...qt import (
 )
 from ...hardware.manager import HardwareManager
 from .helpers import (
+    add_import_export_buttons,
     build_table_toolbar_buttons,
+    export_json_sequence,
+    import_json_sequence,
     populate_power_combo,
     reindex_step_column,
     remove_selected_table_rows,
@@ -44,10 +47,12 @@ class LaserHeatingTab(QGroupBox):
         hw: HardwareManager,
         on_toggle_run: Callable[[], None],
         parent: Optional[QWidget] = None,
+        ensure_powers_cb: Optional[Callable[[List[float]], Any]] = None,
     ) -> None:
         super().__init__("Laser Heating Sequence Editor", parent)
         self.hw = hw
         self._on_toggle_run = on_toggle_run
+        self._ensure_powers_cb = ensure_powers_cb
         self.setStyleSheet("QGroupBox { font-weight: bold; }")
         self._init_ui()
 
@@ -134,6 +139,12 @@ class LaserHeatingTab(QGroupBox):
         self.cooling_delay_spin.setToolTip("Wait time after heating pulse to return to cryostat temperature")
         ctrl_layout.addWidget(self.cooling_delay_spin)
         ctrl_layout.addStretch()
+
+        self.heating_import_btn, self.heating_export_btn = add_import_export_buttons(
+            ctrl_layout,
+            self._on_import_sequence,
+            self._on_export_sequence,
+        )
 
         self.heating_run_btn = QPushButton("START SEQUENCE")
         self.heating_run_btn.setFixedWidth(160)
@@ -281,6 +292,26 @@ class LaserHeatingTab(QGroupBox):
             QMessageBox.information(self, "Success", f"Sequence exported to {path}")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to export sequence: {e}")
+
+    def _on_export_sequence(self) -> None:
+        export_json_sequence(self, "Export Laser Heating Sequence", self.export_state())
+
+    def _on_import_sequence(self) -> None:
+        state = import_json_sequence(self, "Import Laser Heating Sequence")
+        if state is None:
+            return
+        if self._ensure_powers_cb is not None:
+            needed: List[float] = []
+            for key in ("meas_power_w", "bulk_power_w"):
+                val = state.get(key)
+                if isinstance(val, (int, float)):
+                    needed.append(float(val))
+            for step in state.get("steps", []):
+                if isinstance(step, dict) and isinstance(step.get("target_w"), (int, float)):
+                    needed.append(float(step["target_w"]))
+            if needed:
+                self._ensure_powers_cb(needed)
+        self.import_state(state)
 
     def export_state(self) -> Dict[str, Any]:
         steps_state: List[Dict[str, Any]] = []

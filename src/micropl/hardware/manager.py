@@ -2,10 +2,11 @@
 Hardware manager for coordinating access to instruments.
 """
 
+import copy
 import logging
 import datetime
 import numpy as np
-from typing import Dict, Any, Optional, cast
+from typing import Dict, Any, List, Optional, cast
 
 from .factory import create_instrument
 from .base import Instrument, PowerMeter, Spectrometer
@@ -46,6 +47,7 @@ class HardwareManager:
         self.spectral_display_mode = "Pixel"  # Shared state for mode sync (Pixel, Spectral Units)
         self.data_processing_mode = "Raw Data"  # Shared processing selection
         self._last_grating_idx: Optional[int] = None           # Cached by HardwareService
+        self._default_hardware_config: Dict[str, Any] = {}
         self._load_default_config()
         
         # --- Spectral Calibration Engine ---
@@ -108,6 +110,7 @@ class HardwareManager:
                     self.config = yaml.safe_load(f)
                 logger.info(f"Loaded configuration from {config_path}")
                 logger.debug(f"Config keys: {list(self.config.keys())}")
+                self._default_hardware_config = copy.deepcopy(self.config.get('hardware', {}))
                 
                 # Apply default setup preset on startup if defined
                 hw_cfg = self.config.get('hardware', {})
@@ -120,21 +123,55 @@ class HardwareManager:
         else:
             logger.warning(f"Config file not found at {config_path}")
 
+    def _sync_section_items(
+        self,
+        hw_cfg: Dict[str, Any],
+        section: str,
+        keep_ids: Optional[set[str]] = None,
+        exclude_ids: Optional[set[str]] = None,
+        ensure_ids: Optional[tuple[str, ...]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Filter a hardware config list and restore any missing default items."""
+        items = list(hw_cfg.get(section, []))
+        if keep_ids is not None:
+            items = [item for item in items if item.get('id') in keep_ids]
+        if exclude_ids is not None:
+            items = [item for item in items if item.get('id') not in exclude_ids]
+
+        if ensure_ids:
+            present = {item.get('id') for item in items}
+            defaults_by_id = {
+                item.get('id'): item
+                for item in self._default_hardware_config.get(section, [])
+                if item.get('id')
+            }
+            for item_id in ensure_ids:
+                if item_id not in present and item_id in defaults_by_id:
+                    items.append(copy.deepcopy(defaults_by_id[item_id]))
+
+        hw_cfg[section] = items
+        return items
+
     def apply_preset_by_name(self, preset_name: str) -> None:
         """Apply a preconfigured hardware setup preset in-memory."""
         hw_cfg = self.config.setdefault('hardware', {})
         name = preset_name.strip().lower()
-        
+
         if "ir micro pl" in name:
             # Detect which spectroscopy camera
-            cam_id = "camera_1" # default to iDus Si
+            cam_id = "camera_1"  # default to iDus Si
             if "1024" in name:
                 cam_id = "camera_2"
             elif "512" in name:
                 cam_id = "camera_3"
-                
+
             # 1. Cameras
-            for cam in hw_cfg.setdefault('cameras', []):
+            cameras = self._sync_section_items(
+                hw_cfg,
+                'cameras',
+                ensure_ids=('camera_0', 'camera_1', 'camera_2', 'camera_3'),
+            )
+            for cam in cameras:
                 c_id = cam.get('id')
                 if c_id == 'camera_0':
                     cam['enabled'] = True
@@ -151,16 +188,25 @@ class HardwareManager:
                         cam['serial_number'] = 14136
                 else:
                     cam['enabled'] = False
-                    
-            # 2. Monochromators
-            for mono in hw_cfg.setdefault('monochromators', []):
-                if mono.get('id') == 'mono_0':
-                    mono['enabled'] = True
-                else:
-                    mono['enabled'] = False
-                    
-            # 3. Accessories
-            for acc in hw_cfg.setdefault('accessories', []):
+
+            # 2. Monochromators (IR micro PL uses FHR640 only; remove iHR320)
+            monos = self._sync_section_items(
+                hw_cfg,
+                'monochromators',
+                exclude_ids={'mono_1'},
+                ensure_ids=('mono_0',),
+            )
+            for mono in monos:
+                mono['enabled'] = mono.get('id') == 'mono_0'
+
+            # 3. Accessories (IR micro PL does not use stage_x / stage_y)
+            accessories = self._sync_section_items(
+                hw_cfg,
+                'accessories',
+                exclude_ids={'stage_x', 'stage_y'},
+                ensure_ids=('pm100', 'polarizer', 'hwp1', 'hwp2'),
+            )
+            for acc in accessories:
                 a_id = acc.get('id')
                 if a_id == 'pm100':
                     acc['enabled'] = True
@@ -169,51 +215,60 @@ class HardwareManager:
                     acc['serial_number'] = "27271777"
                 elif a_id in ('hwp1', 'hwp2'):
                     acc['enabled'] = True
-                elif a_id in ('stage_x', 'stage_y'):
-                    acc['enabled'] = False
-                    
+
             # 4. Shutter
             hw_cfg['shutter'] = {
                 'linked_id': 'polarizer',
-                'channel': 1
+                'channel': 1,
             }
-            
+
         elif "macro pl" in name:
-            # 1. Cameras
-            for cam in hw_cfg.setdefault('cameras', []):
-                c_id = cam.get('id')
-                if c_id == 'camera_1':
+            # 1. Cameras (Macro PL keeps only iDus Si)
+            cameras = self._sync_section_items(
+                hw_cfg,
+                'cameras',
+                keep_ids={'camera_1'},
+                ensure_ids=('camera_1',),
+            )
+            for cam in cameras:
+                if cam.get('id') == 'camera_1':
                     cam['enabled'] = True
                     cam['role'] = 'spectroscopy'
                     cam['serial_number'] = 13892
-                else:
-                    cam['enabled'] = False
-                    
-            # 2. Monochromators
-            for mono in hw_cfg.setdefault('monochromators', []):
+
+            # 2. Monochromators (Macro PL keeps only iHR320)
+            monos = self._sync_section_items(
+                hw_cfg,
+                'monochromators',
+                keep_ids={'mono_1'},
+                ensure_ids=('mono_1',),
+            )
+            for mono in monos:
                 if mono.get('id') == 'mono_1':
                     mono['enabled'] = True
-                else:
-                    mono['enabled'] = False
-                    
-            # 3. Accessories
-            for acc in hw_cfg.setdefault('accessories', []):
+
+            # 3. Accessories (Macro PL keeps only stage_x and stage_y)
+            accessories = self._sync_section_items(
+                hw_cfg,
+                'accessories',
+                keep_ids={'stage_x', 'stage_y'},
+                ensure_ids=('stage_x', 'stage_y'),
+            )
+            for acc in accessories:
                 a_id = acc.get('id')
-                if a_id in ('pm100', 'polarizer', 'hwp1', 'hwp2'):
-                    acc['enabled'] = False
-                elif a_id == 'stage_x':
+                if a_id == 'stage_x':
                     acc['enabled'] = True
                     acc['serial_number'] = "27272895"
                 elif a_id == 'stage_y':
                     acc['enabled'] = True
                     acc['serial_number'] = "27271950"
-                    
+
             # 4. Shutter
             hw_cfg['shutter'] = {
                 'linked_id': None,
-                'channel': 1
+                'channel': 1,
             }
-            
+
         # Re-sync active IDs in manager
         self.active_camera_id = self._get_default_active_camera_id()
         self.active_monochromator_id = self._get_default_active_monochromator_id()

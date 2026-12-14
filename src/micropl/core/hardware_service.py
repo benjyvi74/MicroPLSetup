@@ -38,6 +38,12 @@ class HardwareWorker(QObject):
     
     pm_power_ready = pyqtSignal(float)
     pm_status_changed = pyqtSignal(bool, str)  # is_connected, status_message
+
+    # Generic accessory signals for dynamically added accessories (pm_n, rot_n, trans_n)
+    accessory_motor_pos_changed = pyqtSignal(str, float)
+    accessory_motor_status_changed = pyqtSignal(str, bool, bool)
+    accessory_pm_power_ready = pyqtSignal(str, float)
+    accessory_pm_status_changed = pyqtSignal(str, bool, str)
     
     mono_pos_changed = pyqtSignal(float)
     mono_status_changed = pyqtSignal(bool)
@@ -61,6 +67,9 @@ class HardwareWorker(QObject):
         self._last_mono_pos: Optional[float] = None
         self._last_shutter_conn: Optional[bool] = None
         self._last_mono_conn: Optional[bool] = None
+        self._extra_motor_pos: Dict[str, Optional[float]] = {}
+        self._extra_motor_err: Dict[str, int] = {}
+        self._extra_pm_power: Dict[str, Optional[float]] = {}
 
     @pyqtSlot()
     def process(self) -> None:
@@ -75,6 +84,7 @@ class HardwareWorker(QObject):
                 self._poll_stage()
                 self._poll_pm()
                 self._poll_mono()
+                self._poll_extra_accessories()
                 time.sleep(0.1) # 10 Hz (Serial communication is slow)
             except Exception as e:
                 logger.error(f"Error in hardware worker loop: {e}")
@@ -253,6 +263,67 @@ class HardwareWorker(QObject):
         except Exception as e:
             logger.debug(f"PM polling error: {e}")
 
+    def _poll_extra_accessories(self) -> None:
+        """Poll dynamically added accessories (pm_n, rot_n, trans_n, etc.)."""
+        standard_ids = {'polarizer', 'hwp1', 'hwp2', 'stage_x', 'stage_y', 'pm100'}
+        for acc_cfg in self.hw.config.get('hardware', {}).get('accessories', []):
+            if not acc_cfg.get('enabled', True):
+                continue
+            acc_id = str(acc_cfg.get('id', ''))
+            if not acc_id or acc_id in standard_ids:
+                continue
+            driver = acc_cfg.get('driver', '')
+            inst = self.hw.get_instrument(acc_id)
+            if not inst:
+                continue
+            if driver == 'kdc101':
+                motor = cast(ThorlabsKDC101, inst)
+                if not motor._lock.acquire(blocking=False):
+                    continue
+                try:
+                    if motor.is_connected():
+                        pos = motor.get_position()
+                        moving = motor.is_moving()
+                        last_pos = self._extra_motor_pos.get(acc_id)
+                        if last_pos is None or abs(pos - last_pos) > 0.0005:
+                            self.accessory_motor_pos_changed.emit(acc_id, pos)
+                            self._extra_motor_pos[acc_id] = pos
+                        self.accessory_motor_status_changed.emit(acc_id, True, moving)
+                        self._extra_motor_err[acc_id] = 0
+                    else:
+                        self.accessory_motor_status_changed.emit(acc_id, False, False)
+                        self._extra_motor_pos[acc_id] = None
+                except Exception:
+                    err = self._extra_motor_err.get(acc_id, 0) + 1
+                    self._extra_motor_err[acc_id] = err
+                    if err >= 3:
+                        self.accessory_motor_status_changed.emit(acc_id, False, False)
+                        self._extra_motor_pos[acc_id] = None
+                finally:
+                    motor._lock.release()
+            elif driver == 'pm100':
+                pm = cast(ThorlabsPM100, inst)
+                if not pm._lock.acquire(blocking=False):
+                    continue
+                try:
+                    if pm.is_connected():
+                        try:
+                            p = pm.read_power()
+                            last_p = self._extra_pm_power.get(acc_id)
+                            if last_p is None or abs(p - last_p) > abs(p * 0.001) + 1e-12:
+                                self.accessory_pm_power_ready.emit(acc_id, p)
+                                self._extra_pm_power[acc_id] = p
+                            self.accessory_pm_status_changed.emit(acc_id, True, "Connected")
+                        except Exception as e:
+                            if "VI_ERROR_TMO" in str(e):
+                                self.accessory_pm_status_changed.emit(acc_id, True, "Sensor Disconnected")
+                            else:
+                                self.accessory_pm_status_changed.emit(acc_id, True, "Connected")
+                    else:
+                        self.accessory_pm_status_changed.emit(acc_id, False, "Disconnected")
+                finally:
+                    pm._lock.release()
+
     def _poll_mono(self) -> None:
         mono = self.hw.mono
         if not mono:
@@ -414,6 +485,10 @@ class HardwareService(QObject):
         self.stage_zero_offset_changed = self.hw_worker.stage_zero_offset_changed
         self.pm_power_ready = self.hw_worker.pm_power_ready
         self.pm_status_changed = self.hw_worker.pm_status_changed
+        self.accessory_motor_pos_changed = self.hw_worker.accessory_motor_pos_changed
+        self.accessory_motor_status_changed = self.hw_worker.accessory_motor_status_changed
+        self.accessory_pm_power_ready = self.hw_worker.accessory_pm_power_ready
+        self.accessory_pm_status_changed = self.hw_worker.accessory_pm_status_changed
         self.mono_pos_changed = self.hw_worker.mono_pos_changed
         self.mono_status_changed = self.hw_worker.mono_status_changed
         self.spectral_unit_changed = self.hw_worker.spectral_unit_changed
@@ -440,6 +515,9 @@ class HardwareService(QObject):
         self.hw_worker._last_mono_pos = None
         self.hw_worker._last_shutter_conn = None
         self.hw_worker._last_mono_conn = None
+        self.hw_worker._extra_motor_pos.clear()
+        self.hw_worker._extra_motor_err.clear()
+        self.hw_worker._extra_pm_power.clear()
         self.cam_worker._connected_cache.clear()
 
     def start(self) -> None:

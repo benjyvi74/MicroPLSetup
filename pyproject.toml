@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "micropl"
-version = "0.3.0"
+version = "0.3.1"
 description = "A comprehensive automation system for micro- and macro-photoluminescence (µPL / macro-PL) measurements with hardware abstraction and UI."
 readme = "README.md"
 requires-python = ">=3.9"

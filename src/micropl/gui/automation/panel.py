@@ -81,10 +81,20 @@ class AutomationPanel(QWidget):
         # 2. Sequence Tabs
         self.seq_tabs = QTabWidget()
 
-        self.heating_tab = LaserHeatingTab(self.hw, self._on_toggle_sequence, self)
+        self.heating_tab = LaserHeatingTab(
+            self.hw,
+            self._on_toggle_sequence,
+            self,
+            ensure_powers_cb=self.calibration_section.ensure_powers_present,
+        )
         self.seq_tabs.addTab(self.heating_tab, "Laser Heating")
 
-        self.power_tab = PowerSeriesTab(self.hw, self._on_run_power_series, self)
+        self.power_tab = PowerSeriesTab(
+            self.hw,
+            self._on_run_power_series,
+            self,
+            ensure_powers_cb=self.calibration_section.ensure_powers_present,
+        )
         self.seq_tabs.addTab(self.power_tab, "Power Series")
 
         self.polarization_tab = PolarizationSeriesTab(self.hw, self._on_run_polarization_series, self)

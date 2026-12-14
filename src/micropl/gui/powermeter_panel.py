@@ -96,8 +96,9 @@ class PowerMeterPanel(QWidget):
     """Widget for power meter control and display."""
     sig_status_changed = pyqtSignal(str)
     
-    def __init__(self):
+    def __init__(self, accessory_id: str = 'pm100'):
         super().__init__()
+        self.accessory_id = accessory_id
         self.hw = HardwareManager()
         self.setMinimumWidth(340)
         self._connecting = False # Guard flag
@@ -105,10 +106,18 @@ class PowerMeterPanel(QWidget):
         
         # Connect to Hardware Service signals
         service = self.hw.service
-        service.pm_power_ready.connect(self._on_power_ready)
-        service.pm_status_changed.connect(self._on_status_changed)
+        if self.accessory_id == 'pm100':
+            service.pm_power_ready.connect(self._on_power_ready)
+            service.pm_status_changed.connect(self._on_status_changed)
+        else:
+            service.accessory_pm_power_ready.connect(
+                lambda acc_id, p: self._on_power_ready(p) if acc_id == self.accessory_id else None
+            )
+            service.accessory_pm_status_changed.connect(
+                lambda acc_id, conn, msg: self._on_status_changed(conn, msg) if acc_id == self.accessory_id else None
+            )
         
-        self.trace_window = None
+        self.trace_window: Optional[PowerTraceWindow] = None
         self._was_connected = False
         
         # Initially disable all controls
@@ -166,7 +175,7 @@ class PowerMeterPanel(QWidget):
         self.wave_spin.setRange(200, 2500)
         self.wave_spin.setDecimals(1)
         
-        pm_cfg = self.hw.get_accessory_config('pm100') or {}
+        pm_cfg = self.hw.get_accessory_config(self.accessory_id) or {}
         default_wl = pm_cfg.get('wavelength', 750.0)
         self.wave_spin.setValue(float(default_wl))
         
@@ -250,7 +259,7 @@ class PowerMeterPanel(QWidget):
             # If just connected, sync parameters
             if not self._was_connected:
                 try:
-                    pm = self.hw.get_instrument('pm100')
+                    pm = self.hw.get_instrument(self.accessory_id)
                     if pm:
                         self._sync_hardware_params()
                         self._was_connected = True
@@ -270,7 +279,7 @@ class PowerMeterPanel(QWidget):
 
     def _on_take_background(self):
         """Take current reading as software background offset."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if pm and pm.is_connected():
             try:
                 pm.set_background()
@@ -280,17 +289,17 @@ class PowerMeterPanel(QWidget):
 
     def _on_clear_background(self):
         """Clear software background offset."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if pm and pm.is_connected():
             pm.clear_background()
         self.clear_bg_btn.setVisible(False)
 
     def _on_connect_clicked(self):
         """Try to connect to the power meter."""
-        pm = self.hw.get_instrument('pm100')
+        pm = self.hw.get_instrument(self.accessory_id)
         if not pm:
             try:
-                pm = self.hw.initialize_instrument('pm100', 'pm100')
+                pm = self.hw.initialize_instrument(self.accessory_id, 'pm100')
             except Exception as e:
                 QMessageBox.critical(self, "Hardware Error", f"Failed to initialize Power Meter driver:\n{e}")
                 return
@@ -338,7 +347,7 @@ class PowerMeterPanel(QWidget):
 
     def _on_wavelength_changed(self):
         """Update wavelength on hardware."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if pm and pm.is_connected():
             def _set_wave():
                 try:
@@ -350,7 +359,7 @@ class PowerMeterPanel(QWidget):
 
     def _on_beam_diameter_changed(self):
         """Update beam diameter on hardware."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if pm and pm.is_connected():
             val = self.beam_spin.value()
             def _set_beam():
@@ -362,7 +371,7 @@ class PowerMeterPanel(QWidget):
 
     def _sync_hardware_params(self):
         """Read current parameters from hardware."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if pm:
             try:
                 self.wave_spin.blockSignals(True)
@@ -379,7 +388,7 @@ class PowerMeterPanel(QWidget):
 
     def get_current_status(self) -> str:
         """Return a string representing the current connection/operational status."""
-        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument('pm100'))
+        pm = cast(Optional[ThorlabsPM100], self.hw.get_instrument(self.accessory_id))
         if not pm or not pm.is_connected():
             return "Disconnected"
         if pm.get_sensor_info() is None:

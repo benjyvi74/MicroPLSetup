@@ -12,6 +12,7 @@ from ...qt import (
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHeaderView,
     QLineEdit,
@@ -27,6 +28,7 @@ from ...hardware.manager import HardwareManager
 from .helpers import (
     CUSTOM_SEQUENCE_ACTIONS,
     build_table_toolbar_buttons,
+    ensure_sequences_dir,
     populate_power_combo,
     reindex_step_column,
     remove_selected_table_rows,
@@ -44,7 +46,7 @@ class CustomSequenceSection(QGroupBox):
         get_stage_limit: Callable[[], float],
         parent: Optional[QWidget] = None,
     ) -> None:
-        super().__init__("General Custom Sequence Editor", parent)
+        super().__init__("Custom Sequence Editor", parent)
         self.hw = hw
         self._get_stage_limit = get_stage_limit
         self.setStyleSheet("QGroupBox { font-weight: bold; }")
@@ -61,21 +63,21 @@ class CustomSequenceSection(QGroupBox):
             on_remove=self._on_remove_custom_step,
             on_clear=lambda: self.custom_seq_table.setRowCount(0),
         )
-        toolbar.addSpacing(5)
+        toolbar.addSpacing(6)
 
-        repeat_btn = QPushButton("Repeat / Loop...")
-        repeat_btn.setToolTip("Repeat a range of steps in a loop or duplicate them")
-        repeat_btn.clicked.connect(self._on_repeat_custom_steps_dialog)
-        toolbar.addWidget(repeat_btn)
-        toolbar.addSpacing(10)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.VLine)
+        sep.setFrameShadow(QFrame.Shadow.Sunken)
+        toolbar.addWidget(sep)
+        toolbar.addSpacing(6)
 
-        import_btn = QPushButton("Import JSON")
-        import_btn.setFixedWidth(100)
+        import_btn = QPushButton("Import")
+        import_btn.setFixedWidth(80)
         import_btn.clicked.connect(self._on_import_custom_sequence)
         toolbar.addWidget(import_btn)
 
-        export_btn = QPushButton("Export JSON")
-        export_btn.setFixedWidth(100)
+        export_btn = QPushButton("Export")
+        export_btn.setFixedWidth(80)
         export_btn.clicked.connect(self._on_export_custom_sequence)
         toolbar.addWidget(export_btn)
 
@@ -100,7 +102,7 @@ class CustomSequenceSection(QGroupBox):
         self.custom_run_btn.hide()
         layout.addWidget(self.custom_run_btn)
 
-    def _create_action_combo(self, selected_action: str = "Wait / Stabilize") -> QComboBox:
+    def _create_action_combo(self, selected_action: str = "Wait") -> QComboBox:
         act_combo = QComboBox()
         act_combo.addItems(CUSTOM_SEQUENCE_ACTIONS)
         act_combo.setCurrentText(selected_action)
@@ -117,8 +119,8 @@ class CustomSequenceSection(QGroupBox):
         step_item.setFlags(step_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.custom_seq_table.setItem(row, 0, step_item)
 
-        self.custom_seq_table.setCellWidget(row, 1, self._create_action_combo("Wait / Stabilize"))
-        self._update_row_parameter_widget(row, "Wait / Stabilize")
+        self.custom_seq_table.setCellWidget(row, 1, self._create_action_combo("Wait"))
+        self._update_row_parameter_widget(row, "Wait")
         self.custom_seq_table.setItem(row, 3, QTableWidgetItem(""))
         self._reindex_custom_steps()
 
@@ -134,12 +136,15 @@ class CustomSequenceSection(QGroupBox):
                 break
 
         if row >= 0:
-            self._update_row_parameter_widget(row, combo.currentText())
+            action = combo.currentText()
+            self._update_row_parameter_widget(row, action)
+            if action == "Repeat / Loop":
+                self.custom_seq_table.setItem(row, 3, QTableWidgetItem(""))
 
     def _update_row_parameter_widget(self, row: int, action: str) -> None:
         max_limit = self._get_stage_limit() - 5.0
 
-        if action == "Wait / Stabilize":
+        if action == "Wait":
             spin = QDoubleSpinBox()
             spin.setRange(0.0, 3600.0)
             spin.setValue(1.0)
@@ -199,11 +204,11 @@ class CustomSequenceSection(QGroupBox):
 
     def serialize_custom_row(self, row: int) -> Dict[str, Any]:
         act_combo = self.custom_seq_table.cellWidget(row, 1)
-        action = act_combo.currentText() if isinstance(act_combo, QComboBox) else "Wait / Stabilize"
+        action = act_combo.currentText() if isinstance(act_combo, QComboBox) else "Wait"
 
         param_widget = self.custom_seq_table.cellWidget(row, 2)
         params: Dict[str, Any] = {}
-        if action == "Wait / Stabilize" and isinstance(param_widget, QDoubleSpinBox):
+        if action == "Wait" and isinstance(param_widget, QDoubleSpinBox):
             params["duration"] = param_widget.value()
         elif action == "Shutter (linked)" and isinstance(param_widget, QComboBox):
             params["open"] = param_widget.currentData()
@@ -234,14 +239,16 @@ class CustomSequenceSection(QGroupBox):
             step_item.setFlags(step_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.custom_seq_table.setItem(row, 0, step_item)
 
-            action = str(data.get("action", "Wait / Stabilize"))
+            action = str(data.get("action", "Wait"))
+            if action == "Wait / Stabilize":
+                action = "Wait"
             self.custom_seq_table.setCellWidget(row, 1, self._create_action_combo(action))
 
             self._update_row_parameter_widget(row, action)
             param_widget = self.custom_seq_table.cellWidget(row, 2)
             params: Dict[str, Any] = data.get("params", {})
 
-            if action == "Wait / Stabilize" and isinstance(param_widget, QDoubleSpinBox):
+            if action == "Wait" and isinstance(param_widget, QDoubleSpinBox):
                 if "duration" in params:
                     param_widget.setValue(float(params["duration"]))
             elif action == "Shutter (linked)" and isinstance(param_widget, QComboBox):
@@ -276,7 +283,9 @@ class CustomSequenceSection(QGroupBox):
             self.custom_seq_table.blockSignals(False)
 
     def _on_export_custom_sequence(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Export Custom Sequence", "", "JSON Files (*.json)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Custom Sequence", ensure_sequences_dir(), "JSON Files (*.json)"
+        )
         if not path:
             return
         steps = [self.serialize_custom_row(r) for r in range(self.custom_seq_table.rowCount())]
@@ -288,7 +297,9 @@ class CustomSequenceSection(QGroupBox):
             QMessageBox.critical(self, "Error", f"Failed to save custom sequence: {e}")
 
     def _on_import_custom_sequence(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Import Custom Sequence", "", "JSON Files (*.json)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import Custom Sequence", ensure_sequences_dir(), "JSON Files (*.json)"
+        )
         if not path:
             return
         try:
@@ -337,7 +348,7 @@ class CustomSequenceSection(QGroupBox):
 
             loop_widget = LoopParamWidget(f_step, t_step, count, max_steps=self.custom_seq_table.rowCount())
             self.custom_seq_table.setCellWidget(insert_row, 2, loop_widget)
-            self.custom_seq_table.setItem(insert_row, 3, QTableWidgetItem(f"Repeat steps {f_step}-{t_step} ({count}x)"))
+            self.custom_seq_table.setItem(insert_row, 3, QTableWidgetItem(""))
             self._reindex_custom_steps()
 
         elif action_mode == "duplicate":
@@ -363,7 +374,7 @@ class CustomSequenceSection(QGroupBox):
             params: Dict[str, Any] = {}
             params_desc = ""
 
-            if action == "Wait / Stabilize" and isinstance(param_widget, QDoubleSpinBox):
+            if action == "Wait" and isinstance(param_widget, QDoubleSpinBox):
                 duration = param_widget.value()
                 params["duration"] = duration
                 params_desc = f"{duration:.2f} s"
