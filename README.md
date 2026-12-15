@@ -2,9 +2,20 @@
 
 A comprehensive automation system for micro- and macro-photoluminescence (µPL / macro-PL) measurements, featuring hardware abstraction, automated scanning/sequencing workflows, experiment profile persistence, and a PyQt6 graphical interface.
 
+## Screenshots
+
+### Acquisition & Live Equipment Sidebar
+![Acquisition Tab](docs/images/acquisition.png)
+
+### Automation, Power Calibration & Custom Sequences
+![Automation Tab](docs/images/automation.png)
+
+### Hardware Setup & Presets
+![Setup Tab](docs/images/setup.png)
+
 ## Core Hardware Supported
 
-This system supports configurable optical bench presets (`IR micro PL - iDus Si`, `IR micro PL - iDus InGaAs 1024`, `IR micro PL - iDus InGaAs 512`, `Macro PL`) and can be extended cleanly via `src/micropl/config/default.yaml` or the **⚙ Setup** tab:
+This system supports configurable optical bench presets (`IR micro PL - iDus Si`, `IR micro PL - iDus InGaAs 1024`, `IR micro PL - iDus InGaAs 512`, `Macro PL - iDus Si`) and can be extended dynamically via `src/micropl/config/default.yaml` or the **⚙ Setup** tab (`+` / `-` configuration dialogs for cameras, monochromators, and accessories):
 
 - **Monochromators**:
   - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings (`1200`, `600`, `600` g/mm), wavelength, slits, and mirrors via native USB (`PyUSB` + `libusb-package`; no Horiba SDK required).
@@ -27,10 +38,11 @@ This system supports configurable optical bench presets (`IR micro PL - iDus Si`
   - **Polarization**: Sweeps HWP1/HWP2 (and polarizer) angles across linear or custom sweep lists.
   - **XY Mapping**: Automated 2D scans over **Rectangle**, **Circle**, or **Quarter Circle** geometries with interactive scan-grid preview.
   - **Custom Sequence Editor**: Drag-and-drop sequence table with loop unrolling, stage moves, shutter control, power control, wait steps, and custom spectrum prefixes.
+  - **Sequence & Calibration Import/Export**: Save and reload polarizer-power calibration tables and automation sequences as JSON (`~/.micropl/sequences/`).
 - **Experiment Profile Persistence (`File -> Load/Save Configuration`, `File -> Profiles`)**: Save and reload named experiment profiles (`~/.micropl/profiles/*.yaml` or custom `.yaml`/`.json` paths) capturing hardware settings, polarizer calibrations, sidebar states, live-view preferences, plot colormaps, and automation sequences. Matching already-connected hardware remains connected; conflicting connected devices trigger an explicit prompt.
 - **Wavelength Calibration & Conversion**: Grating-equation physical calibration model (`src/micropl/core/calibration.py`) supporting nm, eV/meV, and pixel coordinates per spectrometer geometry.
 - **Real-Time Acquisition & Measurement Monitor**: PyQtGraph live 2D/1D views, background subtraction, laser-spot marker tools, spectrum history, 2D heatmaps, and interactive XY spatial scatter maps.
-- **Structured Data Output**: CSV spectrum export with metadata headers (exposure, cooler temperature, grating, center wavelength, power, HWP/polarizer angles, stage coordinates, objective lens).
+- **Structured Data Output**: CSV spectrum export with metadata headers (exposure, cooler temperature, grating, center wavelength, power, HWP/polarizer angles, stage coordinates, objective lens including `None` for macro-PL).
 
 ## Architecture Overview
 
