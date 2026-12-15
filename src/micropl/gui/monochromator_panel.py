@@ -25,6 +25,7 @@ class MonochromatorPanel(QWidget):
     sig_status_changed = pyqtSignal(str)
     sig_connect_started = pyqtSignal()
     sig_connect_finished = pyqtSignal(bool)
+    sig_connect_failed = pyqtSignal(str)
     
     def __init__(self):
         super().__init__()
@@ -82,9 +83,9 @@ class MonochromatorPanel(QWidget):
         grid.addWidget(self._create_separator(), row, 0, 1, 2)
 
         row += 1
-        # 2. Spectral Position & Grating
+        # 2. Target Spectral Position
         pos_ctrl_layout = QHBoxLayout()
-        pos_ctrl_layout.addWidget(QLabel("λ:"))
+        pos_ctrl_layout.addWidget(QLabel("Target:"))
         self.pos_spin = QDoubleSpinBox()
         self.pos_spin.setRange(0, 100000)
         self.pos_spin.setValue(500.0)
@@ -97,13 +98,21 @@ class MonochromatorPanel(QWidget):
         self.unit_combo.setMinimumWidth(60)
         self.unit_combo.currentIndexChanged.connect(self._on_unit_changed)
         pos_ctrl_layout.addWidget(self.unit_combo)
-        
+
         pos_ctrl_layout.addStretch()
-        
-        pos_ctrl_layout.addWidget(QLabel("Grating:"))
+        grid.addLayout(pos_ctrl_layout, row, 0, 1, 2)
+
+        row += 1
+        # Separator
+        grid.addWidget(self._create_separator(), row, 0, 1, 2)
+
+        row += 1
+        # 3. Grating
+        grid.addWidget(QLabel("Grating:"), row, 0)
+        grating_layout = QHBoxLayout()
         mono_id = self.hw.active_monochromator_id
         mono_config = self.hw.get_monochromator_config(mono_id) if mono_id is not None else {}
-        
+
         self.grating_combo = QComboBox()
         gratings = mono_config.get('gratings', [600, 1200, 1800])
         self._grating_blazes = list(mono_config.get('grating_blazes', []))
@@ -112,8 +121,8 @@ class MonochromatorPanel(QWidget):
             tip = self._format_blaze_tooltip(i)
             if tip:
                 self.grating_combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
-        self.grating_combo.setFixedWidth(60)
-        
+        self.grating_combo.setFixedWidth(70)
+
         self.grating_combo.blockSignals(True)
         g_idx = int(mono_config.get('grating_idx', 1))
         if g_idx < self.grating_combo.count():
@@ -123,20 +132,16 @@ class MonochromatorPanel(QWidget):
         self.grating_combo.blockSignals(False)
         self._update_grating_tooltip()
 
-        pos_ctrl_layout.addWidget(self.grating_combo)
-        pos_ctrl_layout.addWidget(QLabel("g/mm"))
-        
-        grid.addLayout(pos_ctrl_layout, row, 0, 1, 2)
+        grating_layout.addWidget(self.grating_combo)
+        grating_layout.addWidget(QLabel("g/mm"))
+        grating_layout.addStretch()
+        grid.addLayout(grating_layout, row, 1)
 
         row += 1
-        # Separator
-        grid.addWidget(self._create_separator(), row, 0, 1, 2)
-
-        row += 1
-        # 3. Slits (µm)
-        grid.addWidget(QLabel("Slits (µm)"), row, 0)
+        # 4. Slits (µm)
+        grid.addWidget(QLabel("Slits (µm):"), row, 0)
         slits_layout = QHBoxLayout()
-        slits_layout.addWidget(QLabel("Ent:"))
+        slits_layout.addWidget(QLabel("Entrance:"))
         self.ent_slit_spin = QSpinBox()
         self.ent_slit_spin.setRange(0, 2000)
         self.ent_slit_spin.setValue(100)
@@ -203,6 +208,7 @@ class MonochromatorPanel(QWidget):
         service.mono_status_changed.connect(self._on_status_changed)
         self.sig_connect_started.connect(self._on_connect_started)
         self.sig_connect_finished.connect(self._on_connect_finished)
+        self.sig_connect_failed.connect(self._on_connect_failed)
         
         # Initially disable all controls
         self._update_controls_enabled(False)
@@ -257,6 +263,10 @@ class MonochromatorPanel(QWidget):
         """Exit connecting/homing state and apply final status on the UI thread."""
         self._connecting = False
         self._on_status_changed(is_conn)
+
+    @pyqtSlot(str)
+    def _on_connect_failed(self, error_msg: str) -> None:
+        QMessageBox.critical(self, "Connection Failed", f"Could not connect to Monochromator:\n{error_msg}")
 
     @pyqtSlot(bool)
     def _on_status_changed(self, is_conn):
@@ -331,8 +341,7 @@ class MonochromatorPanel(QWidget):
                 
             except Exception as e:
                 logger.error(f"Failed to connect Monochromator: {e}")
-                # We can't show a QMessageBox from a background thread easily without signals,
-                # but the HardwareWorker will eventually emit is_connected=False which will enable the button.
+                self.sig_connect_failed.emit(str(e))
             finally:
                 # Emit Qt signal so UI thread exits connecting state and applies final status
                 is_connected = target_mono.is_connected() if target_mono else False

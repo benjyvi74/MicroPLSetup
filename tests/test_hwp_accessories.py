@@ -364,3 +364,80 @@ def test_setup_tab_add_remove_monochromator_dialog(monkeypatch):
         app.processEvents()
         HardwareManager._instance = None
         gc.collect()
+
+
+def test_panel_connection_failure_popups(monkeypatch):
+    import gc
+    from micropl.qt import QApplication, QMessageBox
+    from micropl.gui.monochromator_panel import MonochromatorPanel
+    from micropl.gui.polarizer_panel import RotationStagePanel
+    from micropl.gui.stage_panel import StagePanel
+    from micropl.gui.live_view import LiveView
+
+    app = QApplication.instance() or QApplication([])
+    hw = _fresh_manager()
+    errors: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _p, title, text: errors.append((title, text)))
+
+    mono_panel = MonochromatorPanel()
+    rot_panel = RotationStagePanel("polarizer", "Polarizer")
+    stage_panel = StagePanel()
+    live_view = LiveView()
+    try:
+        mono_panel.sig_connect_failed.emit("USB timeout")
+        rot_panel.sig_connect_failed.emit("Motor not found")
+        stage_panel.sig_connect_failed.emit("Stage X offline")
+        live_view.sig_cam_connect_failed.emit("camera_1", "SDK error")
+        app.processEvents()
+
+        assert len(errors) == 4
+        assert "Monochromator" in errors[0][1] and "USB timeout" in errors[0][1]
+        assert "Polarizer" in errors[1][1] and "Motor not found" in errors[1][1]
+        assert "Stage X offline" in errors[2][1]
+        assert "camera_1" in errors[3][1] and "SDK error" in errors[3][1]
+    finally:
+        from micropl.gui.plot import _cleanup_plot_host
+        _cleanup_plot_host(live_view)
+        for w in (mono_panel, rot_panel, stage_panel, live_view):
+            w.close()
+            w.deleteLater()
+        app.processEvents()
+        HardwareManager._instance = None
+        gc.collect()
+
+
+def test_connect_all_error_summary_popup(monkeypatch):
+    import gc
+    from pyqtgraph.graphicsItems.ViewBox.ViewBox import ViewBox
+    from micropl.qt import QApplication, QMessageBox
+    from micropl.gui.main import MainWindow
+
+    ViewBox.AllViews.clear()
+    app = QApplication.instance() or QApplication([])
+    _fresh_manager()
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text)))
+
+    win = MainWindow()
+    try:
+        win.connect_action.setEnabled(False)
+        win.sig_connect_all_finished.emit("Hardware connected with errors")
+        win.sig_connect_all_failed.emit(
+            "The following devices failed to connect:\n\n"
+            "• Camera Andor iDus Si (camera_1): SDK error\n"
+            "• Power Meter (pm100): VISA timeout"
+        )
+        app.processEvents()
+
+        assert win.connect_action.isEnabled() is True
+        assert win.statusbar.currentMessage() == "Hardware connected with errors"
+        assert len(warnings) == 1
+        assert "Connect All" in warnings[0][0]
+        assert "camera_1" in warnings[0][1]
+        assert "pm100" in warnings[0][1]
+    finally:
+        win.close()
+        win.deleteLater()
+        app.processEvents()
+        HardwareManager._instance = None
+        gc.collect()

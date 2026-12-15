@@ -197,6 +197,7 @@ class RotationStagePanel(QWidget):
     Provides angle control, homing, stepping, and optional power-seeking automation.
     """
     sig_status_changed = pyqtSignal(str)
+    sig_connect_failed = pyqtSignal(str)
     
     def __init__(
         self,
@@ -395,6 +396,14 @@ class RotationStagePanel(QWidget):
             
         # Final layout assembly
         self._main_layout.addStretch()
+        self.sig_connect_failed.connect(self._on_connect_failed)
+
+    def _on_connect_failed(self, error_msg: str) -> None:
+        QMessageBox.critical(
+            self,
+            "Connection Failed",
+            f"Could not connect to {self.display_name}:\n{error_msg}",
+        )
 
     def _update_controls_enabled(self, enabled: bool):
         """Enable or disable input controls."""
@@ -476,7 +485,7 @@ class RotationStagePanel(QWidget):
                 logger.info(f"{self.display_name} connected via panel button")
             except Exception as e:
                 logger.error(f"Failed to connect {self.display_name}: {e}")
-                # Similar to mono, we let the service handle status reporting
+                self.sig_connect_failed.emit(str(e))
             finally:
                 self._connecting = False
         

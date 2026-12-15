@@ -18,7 +18,7 @@ A comprehensive automation system for micro- and macro-photoluminescence (µPL /
 This system supports configurable optical bench presets (`IR micro PL - iDus Si`, `IR micro PL - iDus InGaAs 1024`, `IR micro PL - iDus InGaAs 512`, `Macro PL - iDus Si`) and can be extended dynamically via `src/micropl/config/default.yaml` or the **⚙ Setup** tab (`+` / `-` configuration dialogs for cameras, monochromators, and accessories):
 
 - **Monochromators**:
-  - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings (`1200`, `600`, `600` g/mm), wavelength, slits, and mirrors via native USB (`PyUSB` + `libusb-package`; no Horiba SDK required).
+  - **Horiba iHR320** (`horiba_usb`): Motorized turret gratings, wavelength, slits, and mirrors via native USB (`PyUSB` + `libusb-package`; no Horiba SDK required).
   - **Horiba FHR640** (`horiba_serial`): Automated wavelength and manual grating selection via RS232/USB-Serial.
 - **Cameras**:
   - **Andor iDus Si (DU420_BR,DD)** / **iDus InGaAs (DU491_17 / DU490_17)**: Spectroscopy cameras via Andor SDK2 (`andor_camera`).

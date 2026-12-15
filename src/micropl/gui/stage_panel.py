@@ -6,7 +6,7 @@ import logging
 import threading
 from ..qt import (
     QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QTabWidget, QTimer, QVBoxLayout, QWidget, Qt,
     pyqtSignal, pyqtSlot
 )
@@ -103,6 +103,7 @@ class StagePanel(QWidget):
     """Control panel for XY Stage (Dual KDC101)."""
     sig_status_changed = pyqtSignal(str)
     sig_zero_set = pyqtSignal(bool, bool)
+    sig_connect_failed = pyqtSignal(str)
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -117,6 +118,7 @@ class StagePanel(QWidget):
         service.stage_y_pos_changed.connect(self._on_y_pos_changed)
         service.stage_y_status_changed.connect(self._on_y_status_changed)
         self.sig_zero_set.connect(self._on_zero_set_done)
+        self.sig_connect_failed.connect(self._on_connect_failed)
         
         self._update_ui_state()
 
@@ -411,9 +413,14 @@ class StagePanel(QWidget):
         """Handle connection request."""
         threading.Thread(target=self._do_connect, daemon=True).start()
 
+    @pyqtSlot(str)
+    def _on_connect_failed(self, error_msg: str) -> None:
+        QMessageBox.critical(self, "Connection Failed", error_msg)
+
     def _do_connect(self):
         self._connecting = True
         self.sig_status_changed.emit("Connecting...")
+        errors: list[str] = []
 
         try:
             # 1. Get configs from hardware list
@@ -430,6 +437,7 @@ class StagePanel(QWidget):
                     logger.info("Stage X connected.")
                 except Exception as e:
                     logger.error(f"Failed to connect Stage X: {e}")
+                    errors.append(f"Could not connect to Stage X:\n{e}")
 
             # 3. Initialize and connect Stage Y
             if y_cfg and not (self.hw.stage_y and self.hw.stage_y.is_connected()):
@@ -440,10 +448,13 @@ class StagePanel(QWidget):
                     logger.info("Stage Y connected.")
                 except Exception as e:
                     logger.error(f"Failed to connect Stage Y: {e}")
+                    errors.append(f"Could not connect to Stage Y:\n{e}")
         finally:
             self._connecting = False
             # 4. Refresh UI to reflect actual connection state
             self._update_ui_state()
+            if errors:
+                self.sig_connect_failed.emit("\n\n".join(errors))
 
     def _on_set_zero_clicked(self):
         """Set the current X/Y position as the new software origin (0, 0)."""

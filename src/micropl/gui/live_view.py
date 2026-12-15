@@ -35,6 +35,7 @@ from .reorderable_container import ReorderableVBoxContainer
 class LiveView(QWidget):
     """Widget for live camera display."""
     sig_cam_connect_done = pyqtSignal(str) # camera_name
+    sig_cam_connect_failed = pyqtSignal(str, str)  # camera_id, error_msg
     
     # Coordination signals for Measurement Monitoring (parity with AutomationPanel)
     sequence_started = pyqtSignal(list, float, int)
@@ -58,6 +59,7 @@ class LiveView(QWidget):
         service.mono_status_changed.connect(self._on_mono_status_changed)
         service.spectral_unit_changed.connect(self._on_spectral_unit_changed)
         service.spectral_display_mode_changed.connect(self._on_spectral_mode_changed)
+        self.sig_cam_connect_failed.connect(self._on_cam_connect_failed)
 
         
         self._background_exposure = None 
@@ -1262,7 +1264,7 @@ class LiveView(QWidget):
         self.laser_wl_box = QDoubleSpinBox()
         self.laser_wl_box.setRange(0, 2000)
         self.laser_wl_box.setDecimals(1)
-        self.laser_wl_box.setFixedWidth(55)
+        self.laser_wl_box.setFixedWidth(75)
         pm_cfg = self.hw.get_accessory_config('pm100') or {}
         default_wl = pm_cfg.get('wavelength', 750.0)
         self.laser_wl_box.setValue(float(default_wl))
@@ -1393,6 +1395,7 @@ class LiveView(QWidget):
                     raise RuntimeError(f"Could not initialize camera {camera_id}")
             except Exception as e:
                 logger.error(f"Failed to connect {camera_id} camera: {e}")
+                self.sig_cam_connect_failed.emit(camera_id, str(e))
             finally:
                 # Re-enable button and notify UI for cleanup
                 if card:
@@ -1400,6 +1403,14 @@ class LiveView(QWidget):
                 self.sig_cam_connect_done.emit(camera_id)
         
         threading.Thread(target=_connect_thread, daemon=True).start()
+
+    @pyqtSlot(str, str)
+    def _on_cam_connect_failed(self, camera_id: str, error_msg: str) -> None:
+        QMessageBox.critical(
+            self,
+            "Connection Failed",
+            f"Could not connect to camera {camera_id}:\n{error_msg}",
+        )
 
     @pyqtSlot(str)
     def _on_cam_connection_finished(self, camera_id: str):

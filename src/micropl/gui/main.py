@@ -13,7 +13,8 @@ from ..qt import (
     QApplication, QMainWindow, QWidget, QVBoxLayout,
     QTabWidget, QStatusBar, Qt, QAction, QSplitter,
     QSizePolicy, QLabel, QMessageBox, QTimer,
-    QFileDialog, QInputDialog, QDesktopServices, QUrl, QKeySequence, QMenu
+    QFileDialog, QInputDialog, QDesktopServices, QUrl, QKeySequence, QMenu,
+    pyqtSignal, pyqtSlot
 )
 
 from .automation_panel import AutomationPanel
@@ -34,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 class MainWindow(QMainWindow):
     """Main application window for MicroPL."""
+
+    sig_connect_all_failed = pyqtSignal(str)
+    sig_connect_all_finished = pyqtSignal(str)
 
     def __init__(self, splash=None):
         super().__init__()
@@ -58,6 +62,8 @@ class MainWindow(QMainWindow):
         
         if splash: splash.set_progress(90, "Loading Menus & Status Bar...")
         self._init_menubar()
+        self.sig_connect_all_failed.connect(self._on_connect_all_failed)
+        self.sig_connect_all_finished.connect(self._on_connect_all_finished)
         self._init_statusbar()
 
         if splash: splash.set_progress(100, "Ready.")
@@ -505,6 +511,16 @@ class MainWindow(QMainWindow):
         profiles_dir = self.profile_manager.ensure_profiles_dir()
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(profiles_dir)))
 
+    @pyqtSlot(str)
+    def _on_connect_all_failed(self, summary: str) -> None:
+        QMessageBox.warning(self, "Connect All - Connection Errors", summary)
+
+    @pyqtSlot(str)
+    def _on_connect_all_finished(self, status_msg: str) -> None:
+        self.connect_action.setEnabled(True)
+        self.disconnect_action.setEnabled(True)
+        self.statusbar.showMessage(status_msg)
+
     def connect_hardware(self):
         """Connect to all hardware components from configuration in a background thread."""
         logger.info("Initializing and connecting hardware from config...")
@@ -514,6 +530,7 @@ class MainWindow(QMainWindow):
         self.statusbar.showMessage("Connecting all hardware...")
 
         def _bg_connect():
+            failures: list[str] = []
             try:
                 hw_cfg = self.hw.config.get('hardware', {})
 
@@ -546,6 +563,8 @@ class MainWindow(QMainWindow):
                                 self.hw.sync_calibration_with_hardware()
                     except Exception as e:
                         logger.error(f"Failed to connect camera '{cam_id}': {e}")
+                        cam_label = cam_cfg.get('name', cam_id)
+                        failures.append(f"• Camera {cam_label} ({cam_id}): {e}")
                     finally:
                         self.live_view.sig_cam_connect_done.emit(cam_id)
                         if card:
@@ -600,6 +619,8 @@ class MainWindow(QMainWindow):
                                 logger.error(f"Failed to apply monochromator defaults: {ex}")
                     except Exception as e:
                         logger.error(f"Failed to connect monochromator '{mono_id}': {e}")
+                        mono_label = mono_cfg.get('name', mono_id)
+                        failures.append(f"• Monochromator {mono_label} ({mono_id}): {e}")
                     finally:
                         if mono_panel:
                             is_conn = mono.is_connected() if 'mono' in locals() and mono else False
@@ -641,6 +662,8 @@ class MainWindow(QMainWindow):
                             logger.info(f"Accessory '{acc_id}' connected successfully")
                     except Exception as e:
                         logger.error(f"Failed to connect accessory '{acc_id}': {e}")
+                        acc_label = acc_cfg.get('name', acc_id)
+                        failures.append(f"• {acc_label} ({acc_id}): {e}")
                     finally:
                         if acc_panel:
                             QTimer.singleShot(0, lambda ap=acc_panel: setattr(ap, '_connecting', False))
@@ -650,10 +673,14 @@ class MainWindow(QMainWindow):
 
             except Exception as e:
                 logger.error(f"Error in background connection thread: {e}")
+                failures.append(f"• Unexpected error: {e}")
             finally:
-                QTimer.singleShot(0, lambda: self.connect_action.setEnabled(True))
-                QTimer.singleShot(0, lambda: self.disconnect_action.setEnabled(True))
-                QTimer.singleShot(0, lambda: self.statusbar.showMessage("Hardware connected"))
+                if failures:
+                    self.sig_connect_all_finished.emit("Hardware connected with errors")
+                    summary = "The following devices failed to connect:\n\n" + "\n".join(failures)
+                    self.sig_connect_all_failed.emit(summary)
+                else:
+                    self.sig_connect_all_finished.emit("Hardware connected")
 
         threading.Thread(target=_bg_connect, daemon=True).start()
 
