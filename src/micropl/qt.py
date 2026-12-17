@@ -73,10 +73,11 @@ if typing.TYPE_CHECKING:
         QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
         QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
         QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-        QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
+        QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton,
+        QTreeWidget, QTreeWidgetItem, QAbstractItemView, QStyle
     )
     from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication, QUrl
-    from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
+    from PyQt6.QtGui import QAction, QColor, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence, QPalette, QStandardItemModel
     PYSIDE = False
     PYQT = True
 else:
@@ -91,10 +92,11 @@ else:
             QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
             QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
             QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-            QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
+            QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton,
+            QTreeWidget, QTreeWidgetItem, QAbstractItemView, QStyle
         )
         from PyQt6.QtCore import QTimer, QThread, QObject, pyqtSignal, pyqtSlot, Qt, QSize, QCoreApplication, QUrl
-        from PyQt6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
+        from PyQt6.QtGui import QAction, QColor, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence, QPalette, QStandardItemModel
         PYSIDE = False
         PYQT = True
     except ImportError:
@@ -108,7 +110,8 @@ else:
                 QHeaderView, QToolBar, QFileDialog, QMessageBox, QSlider, QSplitter,
                 QLineEdit, QDialog, QDialogButtonBox, QCheckBox, QStackedWidget,
                 QButtonGroup, QPlainTextEdit, QListWidget, QListWidgetItem, QSplashScreen,
-                QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton
+                QSizePolicy, QScrollArea, QToolButton, QInputDialog, QRadioButton,
+                QTreeWidget, QTreeWidgetItem, QAbstractItemView, QStyle
             )
             from PySide6.QtCore import QTimer, QThread, QObject, Signal as pyqtSignal, Slot as pyqtSlot, Qt, QSize, QCoreApplication, QUrl
             from PySide6.QtGui import QAction, QImage, QPixmap, QIcon, QCursor, QDesktopServices, QKeySequence
@@ -127,11 +130,41 @@ __all__ = [
     "QLineEdit", "QDialog", "QDialogButtonBox", "QCheckBox", "QStackedWidget",
     "QButtonGroup", "QPlainTextEdit", "QListWidget", "QListWidgetItem", "QSplashScreen",
     "QSizePolicy", "QScrollArea", "QToolButton", "QInputDialog", "QRadioButton",
+    "QTreeWidget", "QTreeWidgetItem", "QAbstractItemView", "QStyle",
     "QTimer", "QThread", "QObject", "pyqtSignal", "pyqtSlot", "Qt", "QSize",
     "QCoreApplication", "QUrl",
-    "QAction", "QImage", "QPixmap", "QIcon", "QCursor", "QDesktopServices", "QKeySequence",
+    "QAction", "QColor", "QImage", "QPixmap", "QIcon", "QCursor", "QDesktopServices", "QKeySequence", "QPalette", "QStandardItemModel",
+    "apply_light_theme",
     "PYSIDE", "PYQT",
 ]
+
+
+def apply_light_theme(app: QApplication) -> None:
+    """Force a consistent bright light theme regardless of OS dark mode."""
+    app.setStyle("Fusion")
+    color_scheme = getattr(Qt, "ColorScheme", None)
+    style_hints = app.styleHints()
+    if color_scheme is not None and style_hints is not None and hasattr(style_hints, "setColorScheme"):
+        style_hints.setColorScheme(color_scheme.Light)
+
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor("#f0f0f0"))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor("#000000"))
+    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#f5f5f5"))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#ffffdc"))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#000000"))
+    palette.setColor(QPalette.ColorRole.Text, QColor("#000000"))
+    palette.setColor(QPalette.ColorRole.Button, QColor("#e8e8e8"))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor("#000000"))
+    palette.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor("#0078d7"))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#767676"))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor("#888888"))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor("#888888"))
+    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor("#888888"))
+    app.setPalette(palette)
 
 # Post-import safety path enforcement
 if platform.system() == "Darwin":

@@ -1,6 +1,8 @@
+import csv
 import logging
-import time
 import os
+import re
+import time
 import numpy as np
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -8,28 +10,75 @@ from typing import Tuple, List, Optional
 from ..qt import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QProgressBar, QGroupBox,
-    Qt, QListWidget, QListWidgetItem, QCheckBox,
+    Qt, QTreeWidget, QTreeWidgetItem, QAbstractItemView, QStyle, QCheckBox,
     QTabWidget, QGridLayout,
     QSizePolicy, pyqtSlot, pyqtSignal,
     QIcon, QSize, QComboBox, QDoubleSpinBox, QFileDialog
 )
 
-from .plot import PlotWidget, ImagePlotWidget, CoordinateWidget, SpatialMapWidget
+from .plot import PlotWidget, ImagePlotWidget, CoordinateWidget, SpatialMapWidget, PolarPlotWidget
 from ..hardware.manager import HardwareManager
 from ..core.data_manager import DataManager
 
 logger = logging.getLogger(__name__)
 
 
-class HistoryList(QListWidget):
-    """QListWidget with keyboard deletion support."""
+class HistoryTree(QTreeWidget):
+    """Folder-organized tree widget with keyboard deletion and list-compatible helpers."""
     delete_pressed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setIndentation(14)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
     def keyPressEvent(self, event):
         if event.key() in [Qt.Key.Key_Delete, Qt.Key.Key_Backspace]:
             self.delete_pressed.emit()
         else:
             super().keyPressEvent(event)
+
+    def count(self) -> int:
+        """Return total number of measurement leaf items across all folders."""
+        total = 0
+        for i in range(self.topLevelItemCount()):
+            folder = self.topLevelItem(i)
+            if folder is not None:
+                total += folder.childCount()
+        return total
+
+    def get_or_create_folder(self, folder_name: str) -> QTreeWidgetItem:
+        """Return existing top-level folder item or create a new expanded one."""
+        for i in range(self.topLevelItemCount()):
+            item = self.topLevelItem(i)
+            if item is not None:
+                data = item.data(0, Qt.ItemDataRole.UserRole)
+                if isinstance(data, tuple) and data == ("folder", folder_name):
+                    return item
+        folder = QTreeWidgetItem([folder_name])
+        folder.setData(0, Qt.ItemDataRole.UserRole, ("folder", folder_name))
+        style = self.style()
+        if style is not None:
+            folder.setIcon(0, style.standardIcon(QStyle.StandardPixmap.SP_DirIcon))
+        self.addTopLevelItem(folder)
+        folder.setExpanded(True)
+        return folder
+
+    def add_leaf_item(self, folder_name: str, label: str, item_data: tuple) -> QTreeWidgetItem:
+        """Add a measurement leaf item inside ``folder_name``."""
+        folder = self.get_or_create_folder(folder_name)
+        leaf = QTreeWidgetItem([label])
+        leaf.setData(0, Qt.ItemDataRole.UserRole, item_data)
+        style = self.style()
+        if style is not None:
+            leaf.setIcon(0, style.standardIcon(QStyle.StandardPixmap.SP_FileIcon))
+        folder.addChild(leaf)
+        self.scrollToItem(leaf)
+        return leaf
+
+
+HistoryList = HistoryTree
 
 
 class MeasurementPanel(QWidget):
@@ -59,6 +108,11 @@ class MeasurementPanel(QWidget):
         
         self._spatial_map_data = []
         self._selected_spatial_idx = -1
+        self._polar_data: List[dict] = []
+        self._polar_series: List[dict] = []
+        self._selected_polar_idx = -1
+        self._current_sequence_folder: Optional[str] = None
+        self._current_pm_polar_item: Optional[QTreeWidgetItem] = None
         self._active_colormap = "inferno"
 
         self._init_ui()
@@ -94,8 +148,7 @@ class MeasurementPanel(QWidget):
         history_group.setLayout(history_layout)
         # history_group.setFixedWidth(250) # Move width constraint to the column or use a widget
 
-        self.history_list = HistoryList()
-        self.history_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.history_list = HistoryTree()
         self.history_list.itemSelectionChanged.connect(self._on_history_selection_changed)
         self.history_list.delete_pressed.connect(self._on_delete_selected)
         history_layout.addWidget(self.history_list)
@@ -482,6 +535,70 @@ class MeasurementPanel(QWidget):
         spatial_layout.addWidget(self.spatial_group)
         self.monitor_tabs.addTab(spatial_tab, "Spatial Map")
 
+        # Tab 4: Polar Plot
+        polar_tab = QWidget()
+        polar_layout = QVBoxLayout(polar_tab)
+        polar_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.polar_group = QGroupBox("")
+        self.polar_group_layout = QVBoxLayout(self.polar_group)
+        self.polar_group_layout.setContentsMargins(5, 5, 5, 5)
+
+        polar_ctrl = QHBoxLayout()
+        polar_ctrl.setContentsMargins(0, 0, 0, 0)
+        polar_ctrl.addWidget(QLabel("Angle Scale:"))
+        self.polar_angle_scale_combo = QComboBox()
+        self.polar_angle_scale_combo.addItem("2× (HWP)", 2.0)
+        self.polar_angle_scale_combo.addItem("1× (Polarizer)", 1.0)
+        self.polar_angle_scale_combo.setToolTip(
+            "Multiplier applied to stage angle: 2× for half-wave plate (HWP), 1× for polarizer"
+        )
+        self.polar_angle_scale_combo.currentIndexChanged.connect(self._update_polar_plot)
+        polar_ctrl.addWidget(self.polar_angle_scale_combo)
+
+        polar_ctrl.addSpacing(8)
+        polar_ctrl.addWidget(QLabel("Offset:"))
+        self.polar_offset_combo = QComboBox()
+        default_offsets = [
+            {"name": "None (0°)", "offset": 0.0},
+            {"name": "Ti:Sapphire Laser Polarizer", "offset": 90.0},
+        ]
+        pol_offsets = self.hw.config.get("acquisition", {}).get("polarization_offsets", default_offsets)
+        if not isinstance(pol_offsets, list) or not pol_offsets:
+            pol_offsets = default_offsets
+        for entry in pol_offsets:
+            if isinstance(entry, dict) and "name" in entry and "offset" in entry:
+                self.polar_offset_combo.addItem(str(entry["name"]), float(entry["offset"]))
+        self.polar_offset_combo.addItem("Custom", None)
+        self.polar_offset_combo.setToolTip(
+            "Select a calibrated zero-angle offset preset (horizontal = 0°)"
+        )
+        self.polar_offset_combo.currentIndexChanged.connect(self._on_polar_offset_preset_changed)
+        polar_ctrl.addWidget(self.polar_offset_combo)
+
+        self.polar_offset_spin = QDoubleSpinBox()
+        self.polar_offset_spin.setRange(-360.0, 360.0)
+        self.polar_offset_spin.setDecimals(2)
+        self.polar_offset_spin.setSingleStep(5.0)
+        self.polar_offset_spin.setSuffix("°")
+        self.polar_offset_spin.setFixedWidth(85)
+        self.polar_offset_spin.setValue(0.0)
+        self.polar_offset_spin.setToolTip(
+            "Stage angle offset subtracted before scaling: plotted = (stage_angle - offset) × scale"
+        )
+        self.polar_offset_spin.valueChanged.connect(self._on_polar_offset_spin_changed)
+        polar_ctrl.addWidget(self.polar_offset_spin)
+
+        polar_ctrl.addStretch()
+        self.polar_group_layout.addLayout(polar_ctrl)
+
+        self.polar_plot = PolarPlotWidget()
+        self.polar_plot.point_clicked.connect(self._on_polar_point_clicked)
+        self.polar_group_layout.addWidget(self.polar_plot)
+
+        polar_layout.addWidget(self.polar_group)
+        self.monitor_tabs.addTab(polar_tab, "Polar Plot")
+
         right_layout.addWidget(self.monitor_tabs)
 
         # Connect mouse movement signals for coordinate display
@@ -496,7 +613,7 @@ class MeasurementPanel(QWidget):
 
     # --- SLOTS FOR PROXY SIGNALS ---
 
-    def on_sequence_started(self, steps: list, meas_power: float, start_index: int = 1):
+    def on_sequence_started(self, steps: list, meas_power: float, start_index: int = 1, data_dir: str = ""):
         """Initialize monitor for a new run."""
         if self.auto_clear_check.isChecked():
             self.reset_monitor()
@@ -506,10 +623,32 @@ class MeasurementPanel(QWidget):
             self._spatial_map_data = []
             self._selected_spatial_idx = -1
             self.spatial_map.clear()
+            self._polar_data = []
+            self._polar_series = []
+            self._selected_polar_idx = -1
+            self.polar_plot.clear()
             
         self._start_index = start_index
         
+        is_polarization = len(steps) > 0 and isinstance(steps[0], (int, float))
         is_mapping = len(steps) > 0 and isinstance(steps[0], (tuple, list)) and len(steps[0]) == 2
+        if data_dir:
+            self._current_sequence_folder = Path(data_dir).name or data_dir
+        else:
+            run_ts = datetime.now().strftime("%H:%M:%S")
+            if is_polarization:
+                self._current_sequence_folder = f"Polarization ({run_ts})"
+            elif is_mapping:
+                self._current_sequence_folder = f"Spatial Map ({run_ts})"
+            else:
+                self._current_sequence_folder = f"Sequence ({run_ts})"
+        self._current_pm_polar_item = None
+
+        if is_polarization:
+            for i in range(self.monitor_tabs.count()):
+                if self.monitor_tabs.tabText(i) == "Polar Plot":
+                    self.monitor_tabs.setCurrentIndex(i)
+                    break
         if is_mapping:
             main_win = self.window()
             from .automation_panel import AutomationPanel
@@ -567,6 +706,13 @@ class MeasurementPanel(QWidget):
     def on_step_progress(self, step_idx: int, action_text: str, progress_percent: int):
         """Update progress dashboard."""
         if step_idx >= 0:
+            win_match = re.search(r"Window\s+\d+/(\d+)", str(action_text))
+            if win_match:
+                total_wins = int(win_match.group(1))
+                if total_wins > 0 and total_wins != self._num_steps:
+                    self._num_steps = total_wins
+                    offset_w = self._start_index if self._start_index > 0 else 1
+                    self._max_step = (self._num_steps - 1) + offset_w
             # step_idx is the absolute index (e.g. 56)
             self.step_label.setText(f"Step: {step_idx} / {self._max_step}")
             self.progress_bar.setValue(progress_percent)
@@ -696,8 +842,63 @@ class MeasurementPanel(QWidget):
                 
         return display_matrix, x_linear
 
-    def on_measurement_ready(self, x_axis_nm: np.ndarray, y_axis: np.ndarray, label: str):
+    def _infer_folder_name(self, label: str, folder_name: Optional[str] = None) -> str:
+        if folder_name:
+            return folder_name
+        if self._current_sequence_folder:
+            return self._current_sequence_folder
+        lower = label.lower()
+        if lower.startswith("pol_"):
+            return "Polarization"
+        if "map_idx_" in lower:
+            return "Spatial Map"
+        if "wide_" in lower:
+            return "Wide Spectrum"
+        return "Live Spectra"
+
+    def on_measurement_ready(
+        self,
+        x_axis_nm: np.ndarray,
+        y_axis: np.ndarray,
+        label: str,
+        folder_name: Optional[str] = None,
+    ):
         """Archived a new spectrum. Update live plot and heatmap."""
+        target_folder = self._infer_folder_name(label, folder_name)
+        pol_angle = self.parse_polar_angle(label)
+        if pol_angle is not None and len(x_axis_nm) == 1 and len(y_axis) == 1:
+            self._polar_data.append({
+                "index": len(self._polar_data),
+                "angle": pol_angle,
+                "spectrum_x": None,
+                "spectrum_y": None,
+                "label": label,
+                "peak_intensity": float(y_axis[0]),
+            })
+            snapshot = [dict(pt) for pt in self._polar_data]
+            m_dev = re.match(r"^pol_\d+_(.+?)_[-+]?\d+(?:[.,]\d+)?deg$", label, flags=re.IGNORECASE)
+            pm_label = f"polarization_power_{m_dev.group(1)}.csv" if m_dev else "polarization_power.csv"
+            cur_offset = float(self.polar_offset_spin.value())
+            payload = {"points": snapshot, "offset": cur_offset}
+            if self._current_pm_polar_item is None:
+                self._current_pm_polar_item = self.history_list.add_leaf_item(
+                    target_folder, pm_label, ("polar_power", payload)
+                )
+            else:
+                self._current_pm_polar_item.setText(0, pm_label)
+                self._current_pm_polar_item.setData(0, Qt.ItemDataRole.UserRole, ("polar_power", payload))
+            self._polar_series = [
+                {
+                    "label": f"{target_folder} / {pm_label}",
+                    "points": list(self._polar_data),
+                    "offset": cur_offset,
+                    "tree_item": self._current_pm_polar_item,
+                }
+            ]
+            self._sync_polar_series_controls()
+            self._update_polar_plot()
+            return
+
         # 1. Update Live Plot
         self.live_plot_group.setTitle(label)
         
@@ -708,13 +909,27 @@ class MeasurementPanel(QWidget):
         self.heatmap.set_labels("Step Index", x_label)
         
         self.live_plot.update_plot(x_axis_display, y_axis)
-        
+
+        # If this label already exists in the active sequence folder (e.g. Wide Spectrum merged in progress),
+        # update it in place instead of adding duplicate rows.
+        if self._current_sequence_folder and folder_name is None:
+            for i in range(self.history_list.topLevelItemCount()):
+                folder = self.history_list.topLevelItem(i)
+                if folder is not None and folder.text(0) == target_folder:
+                    for c in range(folder.childCount()):
+                        child = folder.child(c)
+                        if child is not None and child.text(0) == label:
+                            cdata = child.data(0, Qt.ItemDataRole.UserRole)
+                            if isinstance(cdata, tuple) and len(cdata) == 2 and cdata[0] == "spectrum":
+                                ex_idx = int(cdata[1])
+                                if 0 <= ex_idx < len(self._history_data):
+                                    self._history_data[ex_idx] = (x_axis_nm, y_axis, label)
+                                return
+
         # 2. Add to History
-        item = QListWidgetItem(label)
-        self.history_list.addItem(item)
-        self.history_list.scrollToBottom()
-        
+        hist_idx = len(self._history_data)
         self._history_data.append((x_axis_nm, y_axis, label))
+        self.history_list.add_leaf_item(target_folder, label, ("spectrum", hist_idx))
         
         # 3. Update Heatmap
         if self._heatmap_matrix is None:
@@ -781,6 +996,20 @@ class MeasurementPanel(QWidget):
             })
             self._update_spatial_map()
 
+        # 5. Update Polar Plot (if polarization angle is present)
+        pol_angle = self.parse_polar_angle(label)
+        if pol_angle is not None:
+            pol_peak_idx = int(np.argmax(y_axis))
+            self._polar_data.append({
+                "index": len(self._polar_data),
+                "angle": pol_angle,
+                "spectrum_x": x_axis_nm,
+                "spectrum_y": y_axis,
+                "label": label,
+                "peak_intensity": float(y_axis[pol_peak_idx]),
+            })
+            self._update_polar_plot()
+
     def on_sequence_finished(self, success: bool, message: str):
         """Cleanup after run."""
         self._start_time = None
@@ -819,7 +1048,7 @@ class MeasurementPanel(QWidget):
         self.status_label.setStyleSheet("font-weight: bold; color: #c0392b;")
 
     def _on_history_selection_changed(self):
-        """Show selected historical results in top plot."""
+        """Show selected historical results in top plot or polar plot."""
         items = self.history_list.selectedItems()
         if not items:
             return
@@ -829,8 +1058,35 @@ class MeasurementPanel(QWidget):
             
         # Clear and prepare series for multi-plot
         series = []
+        selected_polar_series: List[dict] = []
         for item in items:
-            index = self.history_list.row(item)
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if not isinstance(data, tuple) or len(data) != 2:
+                continue
+            kind, payload = data
+            if kind == "polar_power":
+                pts_raw: Optional[list] = None
+                file_offset = 0.0
+                if isinstance(payload, dict) and isinstance(payload.get("points"), list):
+                    pts_raw = payload["points"]
+                    file_offset = float(payload.get("offset", 0.0))
+                elif isinstance(payload, list):
+                    pts_raw = payload
+                if pts_raw is not None:
+                    parent = item.parent()
+                    lbl = f"{parent.text(0)} / {item.text(0)}" if parent is not None else item.text(0)
+                    selected_polar_series.append(
+                        {
+                            "label": lbl,
+                            "points": pts_raw,
+                            "offset": file_offset,
+                            "tree_item": item,
+                        }
+                    )
+                continue
+            if kind != "spectrum":
+                continue
+            index = int(payload)
             if 0 <= index < len(self._history_data):
                 x_nm, y, label = self._history_data[index]
                 
@@ -867,6 +1123,33 @@ class MeasurementPanel(QWidget):
             self.monitor_tabs.setCurrentIndex(0)
             self.live_plot_group.setTitle(f"Review: Multiple ({len(series)})")
             self.live_plot.plot_multiple(series)
+        elif selected_polar_series:
+            flat_data: List[dict] = []
+            norm_series: List[dict] = []
+            for s in selected_polar_series:
+                s_pts: List[dict] = []
+                for pt in s["points"]:
+                    pt_copy = dict(pt)
+                    pt_copy["index"] = len(flat_data)
+                    flat_data.append(pt_copy)
+                    s_pts.append(pt_copy)
+                norm_series.append(
+                    {
+                        "label": s["label"],
+                        "points": s_pts,
+                        "offset": float(s.get("offset", 0.0)),
+                        "tree_item": s.get("tree_item"),
+                    }
+                )
+            self._polar_data = flat_data
+            self._polar_series = norm_series
+            self._selected_polar_idx = -1
+            self._sync_polar_series_controls()
+            self._update_polar_plot()
+            for i in range(self.monitor_tabs.count()):
+                if self.monitor_tabs.tabText(i) == "Polar Plot":
+                    self.monitor_tabs.setCurrentIndex(i)
+                    break
 
     def _on_history_item_clicked(self, item):
         # Kept for compatibility if called directly, but now handled by selection change
@@ -876,6 +1159,160 @@ class MeasurementPanel(QWidget):
         self._active_colormap = name
         self.heatmap.set_colormap(name)
         self._update_spatial_map()
+
+    @staticmethod
+    def parse_polar_angle(label: str) -> Optional[float]:
+        match = re.search(r"([-+]?\d+(?:[.,]\d+)?)deg", label, flags=re.IGNORECASE)
+        if not match:
+            return None
+        try:
+            return float(match.group(1).replace(",", "."))
+        except ValueError:
+            return None
+
+    def _sync_polar_series_controls(self) -> None:
+        multi = len(self._polar_series) > 1
+        self.polar_offset_combo.setEnabled(not multi)
+        self.polar_offset_spin.setEnabled(not multi)
+        if multi:
+            tip = "Select a single polarization file in Sequence History to change its offset"
+            self.polar_offset_combo.setToolTip(tip)
+            self.polar_offset_spin.setToolTip(tip)
+        else:
+            self.polar_offset_combo.setToolTip(
+                "Select a calibrated zero-angle offset preset (horizontal = 0°)"
+            )
+            self.polar_offset_spin.setToolTip(
+                "Stage angle offset subtracted before scaling: plotted = (stage_angle - offset) × scale"
+            )
+            self._load_active_polar_series_offset()
+
+    def _active_polar_series_index(self) -> int:
+        return 0
+
+    def _set_offset_widgets_silently(self, value: float) -> None:
+        self.polar_offset_spin.blockSignals(True)
+        self.polar_offset_spin.setValue(float(value))
+        self.polar_offset_spin.blockSignals(False)
+
+        matched_idx = -1
+        custom_idx = -1
+        for i in range(self.polar_offset_combo.count()):
+            data = self.polar_offset_combo.itemData(i)
+            if data is None:
+                custom_idx = i
+            elif abs(float(data) - float(value)) < 1e-6:
+                matched_idx = i
+                break
+        target_idx = matched_idx if matched_idx >= 0 else custom_idx
+        if target_idx >= 0:
+            self.polar_offset_combo.blockSignals(True)
+            self.polar_offset_combo.setCurrentIndex(target_idx)
+            self.polar_offset_combo.blockSignals(False)
+
+    def _load_active_polar_series_offset(self) -> None:
+        if not self._polar_series:
+            return
+        idx = self._active_polar_series_index()
+        if 0 <= idx < len(self._polar_series):
+            self._set_offset_widgets_silently(float(self._polar_series[idx].get("offset", 0.0)))
+
+    def _apply_offset_to_active_polar_series(self, offset_val: float) -> None:
+        if not self._polar_series:
+            return
+        idx = self._active_polar_series_index()
+        if not (0 <= idx < len(self._polar_series)):
+            return
+        series_entry = self._polar_series[idx]
+        series_entry["offset"] = float(offset_val)
+        tree_item = series_entry.get("tree_item")
+        if tree_item is not None:
+            data = tree_item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(data, tuple) and len(data) == 2 and data[0] == "polar_power":
+                pts = data[1]["points"] if isinstance(data[1], dict) else data[1]
+                tree_item.setData(
+                    0,
+                    Qt.ItemDataRole.UserRole,
+                    ("polar_power", {"points": pts, "offset": float(offset_val)}),
+                )
+
+    def _on_polar_offset_preset_changed(self) -> None:
+        val = self.polar_offset_combo.currentData()
+        if val is None:
+            return
+        self.polar_offset_spin.blockSignals(True)
+        self.polar_offset_spin.setValue(float(val))
+        self.polar_offset_spin.blockSignals(False)
+        self._apply_offset_to_active_polar_series(float(val))
+        self._update_polar_plot()
+
+    def _on_polar_offset_spin_changed(self, value: float) -> None:
+        self._set_offset_widgets_silently(float(value))
+        self._apply_offset_to_active_polar_series(float(value))
+        self._update_polar_plot()
+
+    def _update_polar_plot(self) -> None:
+        if not self._polar_data:
+            self.polar_plot.clear()
+            return
+        scale = float(self.polar_angle_scale_combo.currentData() or 2.0)
+        offset = float(self.polar_offset_spin.value())
+        if self._polar_series:
+            render_series = []
+            for s in self._polar_series:
+                pts = s.get("points", [])
+                if not pts:
+                    continue
+                s_offset = float(s.get("offset", offset))
+                angles = [(float(d["angle"]) - s_offset) * scale for d in pts]
+                values = [float(d["peak_intensity"]) for d in pts]
+                if self.norm_check.isChecked():
+                    vmax = max(values) if values else 0.0
+                    if vmax > 0.0:
+                        values = [v / vmax for v in values]
+                indices = [int(d["index"]) for d in pts]
+                render_series.append(
+                    {
+                        "label": str(s.get("label", "")),
+                        "angles_deg": angles,
+                        "values": values,
+                        "indices": indices,
+                    }
+                )
+            self.polar_plot.update_polar_series(render_series, selected_index=self._selected_polar_idx)
+        else:
+            angles = [(float(d["angle"]) - offset) * scale for d in self._polar_data]
+            values = [float(d["peak_intensity"]) for d in self._polar_data]
+            if self.norm_check.isChecked():
+                vmax = max(values) if values else 0.0
+                if vmax > 0.0:
+                    values = [v / vmax for v in values]
+            indices = [int(d["index"]) for d in self._polar_data]
+            self.polar_plot.update_polar_data(
+                angles_deg=angles,
+                values=values,
+                indices=indices,
+                selected_index=self._selected_polar_idx,
+            )
+
+    def _on_polar_point_clicked(self, idx: int) -> None:
+        if idx < 0:
+            self._selected_polar_idx = -1
+            self._update_polar_plot()
+            return
+        match = next((d for d in self._polar_data if d["index"] == idx), None)
+        if match is None:
+            self._selected_polar_idx = -1
+            self._update_polar_plot()
+            return
+        self._selected_polar_idx = idx
+        if match.get("spectrum_x") is not None and match.get("spectrum_y") is not None:
+            x_axis_display = self._convert_x_axis(match["spectrum_x"], self._current_unit)
+            x_label = "Wavelength (nm)" if self._current_unit == "nm" else f"Energy ({self._current_unit})"
+            self.live_plot.set_labels(x_label, "Intensity (a.u.)")
+            self.live_plot_group.setTitle(f"Spectrum (Polar Angle={match['angle']:.2f}°)")
+            self.live_plot.update_plot(x_axis_display, match["spectrum_y"])
+        self._update_polar_plot()
 
     def parse_map_coords(self, label: str) -> Optional[Tuple[float, float]]:
         if "map_idx_" in label and "_X_" in label and "_Y_" in label:
@@ -1036,12 +1473,19 @@ class MeasurementPanel(QWidget):
         """Clear all previous results from the view."""
         self.history_list.clear()
         self._history_data = []
+        self._current_sequence_folder = None
+        self._current_pm_polar_item = None
         self.live_plot.clear()
         self.live_plot_group.setTitle("")
         self._reset_progress()
         self._spatial_map_data = []
         self._selected_spatial_idx = -1
         self.spatial_map.clear()
+        self._polar_data = []
+        self._polar_series = []
+        self._selected_polar_idx = -1
+        self._sync_polar_series_controls()
+        self.polar_plot.clear()
 
     def _reset_progress(self):
         """Clear progress indicators and current evolution map."""
@@ -1054,6 +1498,81 @@ class MeasurementPanel(QWidget):
         self.etr_label.setText("ETR: --:--:--")
         self.step_label.setText("Step: --- / ---")
         self.steps_left_label.setText("Steps Left: ---")
+
+    def _try_import_polarization_power_csv(self, file_path: str, folder_name: Optional[str] = None) -> bool:
+        """Import a polarization power-meter CSV into the Polar Plot and History tree without plotting as a spectrum."""
+        try:
+            with open(file_path, "r", newline="", encoding="utf-8") as f:
+                rows = list(csv.reader(f))
+        except Exception:
+            return False
+
+        header_idx = -1
+        angle_col = -1
+        power_col = -1
+        is_pol_power = any(
+            row and "MicroPL Polarization Power Data" in row[0] for row in rows[:5]
+        )
+        for i, row in enumerate(rows):
+            if not row or row[0].startswith("#"):
+                continue
+            if "Stage Angle (deg)" in row and "Power (W)" in row:
+                header_idx = i
+                angle_col = row.index("Stage Angle (deg)")
+                power_col = row.index("Power (W)")
+                is_pol_power = True
+                break
+
+        if not is_pol_power or header_idx < 0:
+            return False
+
+        imported_points: List[dict] = []
+        path_obj = Path(file_path)
+        stem = path_obj.stem
+        for row in rows[header_idx + 1 :]:
+            if not row or len(row) <= max(angle_col, power_col):
+                continue
+            try:
+                angle = float(row[angle_col])
+                power_w = float(row[power_col])
+            except ValueError:
+                continue
+            imported_points.append(
+                {
+                    "index": len(imported_points),
+                    "angle": angle,
+                    "spectrum_x": None,
+                    "spectrum_y": None,
+                    "label": f"{stem}_{angle:.2f}deg",
+                    "peak_intensity": power_w,
+                }
+            )
+
+        if not imported_points:
+            return False
+
+        target_folder = folder_name or path_obj.parent.name or "Polarization Power"
+        payload = {"points": [dict(pt) for pt in imported_points], "offset": 0.0}
+        leaf_item = self.history_list.add_leaf_item(
+            target_folder, path_obj.name, ("polar_power", payload)
+        )
+        self._polar_data = imported_points
+        self._polar_series = [
+            {
+                "label": f"{target_folder} / {path_obj.name}",
+                "points": list(imported_points),
+                "offset": 0.0,
+                "tree_item": leaf_item,
+            }
+        ]
+        self._selected_polar_idx = -1
+        self._sync_polar_series_controls()
+        self._update_polar_plot()
+        for i in range(self.monitor_tabs.count()):
+            if self.monitor_tabs.tabText(i) == "Polar Plot":
+                self.monitor_tabs.setCurrentIndex(i)
+                break
+        return True
 
     def _on_import_spectra(self):
         """Load spectra from file system and add to history."""
@@ -1079,9 +1598,14 @@ class MeasurementPanel(QWidget):
         data_root = self.hw.config.get('paths', {}).get('data_root', '.')
         dm = DataManager(data_root=data_root)
         count = 0
+        pol_count = 0
         
         for f in files:
             try:
+                folder_name = Path(f).parent.name or "Imported"
+                if self._try_import_polarization_power_csv(f, folder_name=folder_name):
+                    pol_count += 1
+                    continue
                 res = dm.load_spectrum(f)
                 if res.has_spectrum() and res.wavelengths is not None and res.intensities is not None:
                     # Determine units from metadata for conversion if needed
@@ -1095,50 +1619,100 @@ class MeasurementPanel(QWidget):
                         x_nm = 1e7 / np.where(res.wavelengths == 0, 1e-9, res.wavelengths)
                     
                     # Add to history (reuses local plot update logic)
-                    self.on_measurement_ready(x_nm, res.intensities, Path(f).stem)
+                    self.on_measurement_ready(x_nm, res.intensities, Path(f).stem, folder_name=folder_name)
                     count += 1
             except Exception as e:
                 logger.error(f"Failed to import {f}: {e}")
 
-        if count > 0:
-            logger.info(f"Imported {count} spectra.")
+        if count > 0 or pol_count > 0:
+            logger.info(f"Imported {count} spectra and {pol_count} polarization power files.")
 
     def _on_delete_selected(self):
-        """Remove selected items from history and heatmap."""
-        items = self.history_list.selectedItems()
-        if not items:
+        """Remove selected items (or entire selected folders) from history and heatmap."""
+        selected = self.history_list.selectedItems()
+        if not selected:
             return
-            
-        # Get indices and sort in descending order for safe deletion
-        indices = sorted([self.history_list.row(item) for item in items], reverse=True)
-        
-        for idx in indices:
-            # 1. Remove from UI list
-            self.history_list.takeItem(idx)
-            
-            # 2. Remove from internal history
+
+        leaf_items: List[QTreeWidgetItem] = []
+        seen_ids = set()
+        for item in selected:
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(data, tuple) and data[0] == "folder":
+                for c in range(item.childCount()):
+                    child = item.child(c)
+                    if child is not None and id(child) not in seen_ids:
+                        seen_ids.add(id(child))
+                        leaf_items.append(child)
+            elif id(item) not in seen_ids:
+                seen_ids.add(id(item))
+                leaf_items.append(item)
+
+        if not leaf_items:
+            return
+
+        spec_indices: List[int] = []
+        deleted_polar = False
+        for leaf in leaf_items:
+            data = leaf.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(data, tuple) and len(data) == 2:
+                if data[0] == "spectrum":
+                    spec_indices.append(int(data[1]))
+                elif data[0] == "polar_power":
+                    deleted_polar = True
+                    if leaf is self._current_pm_polar_item:
+                        self._current_pm_polar_item = None
+            parent = leaf.parent()
+            if parent is not None:
+                parent.removeChild(leaf)
+
+        # Remove empty folders
+        for i in range(self.history_list.topLevelItemCount() - 1, -1, -1):
+            folder = self.history_list.topLevelItem(i)
+            if folder is not None and folder.childCount() == 0:
+                self.history_list.takeTopLevelItem(i)
+
+        unique_spec_desc = sorted(set(spec_indices), reverse=True)
+        for idx in unique_spec_desc:
             if 0 <= idx < len(self._history_data):
                 self._history_data.pop(idx)
-            
-            # 3. Remove from heatmap matrix
-            if self._heatmap_matrix is not None:
-                if 0 <= idx < self._heatmap_matrix.shape[0]:
-                    self._heatmap_matrix = np.delete(self._heatmap_matrix, idx, axis=0)
-                    
-                    if self._heatmap_matrix.shape[0] == 0:
-                        self._heatmap_matrix = None
-                        self._wavelength_axis = None
-        
-        # 4. Refresh plots
+            if self._heatmap_matrix is not None and 0 <= idx < self._heatmap_matrix.shape[0]:
+                self._heatmap_matrix = np.delete(self._heatmap_matrix, idx, axis=0)
+                if self._heatmap_matrix.shape[0] == 0:
+                    self._heatmap_matrix = None
+                    self._wavelength_axis = None
+
+        # Re-index remaining spectrum items so UserRole indices stay aligned with _history_data
+        if unique_spec_desc:
+            for i in range(self.history_list.topLevelItemCount()):
+                folder = self.history_list.topLevelItem(i)
+                if folder is None:
+                    continue
+                for c in range(folder.childCount()):
+                    child = folder.child(c)
+                    if child is None:
+                        continue
+                    data = child.data(0, Qt.ItemDataRole.UserRole)
+                    if isinstance(data, tuple) and len(data) == 2 and data[0] == "spectrum":
+                        old_idx = int(data[1])
+                        shift = sum(1 for d in unique_spec_desc if d < old_idx)
+                        if shift:
+                            child.setData(0, Qt.ItemDataRole.UserRole, ("spectrum", old_idx - shift))
+
         self.live_plot.clear()
         self.live_plot_group.setTitle("")
-        
+
         if self._heatmap_matrix is None:
             self.heatmap.clear()
         else:
             self._refresh_plots()
-            
-        logger.info(f"Deleted {len(indices)} spectra from history.")
+
+        if deleted_polar:
+            self._polar_data = []
+            self._polar_series = []
+            self._selected_polar_idx = -1
+            self.polar_plot.clear()
+
+        logger.info(f"Deleted {len(leaf_items)} item(s) from history.")
 
     def _on_auto_scale_toggled(self, checked: bool):
         """Handle continuous auto-scale toggle."""

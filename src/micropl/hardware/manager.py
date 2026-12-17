@@ -106,7 +106,7 @@ class HardwareManager:
         config_path = Path(__file__).parent.parent.absolute() / "config" / "default.yaml"
         if config_path.exists():
             try:
-                with open(config_path, 'r') as f:
+                with open(config_path, 'r', encoding='utf-8') as f:
                     self.config = yaml.safe_load(f)
                 logger.info(f"Loaded configuration from {config_path}")
                 logger.debug(f"Config keys: {list(self.config.keys())}")

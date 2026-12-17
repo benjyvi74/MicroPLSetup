@@ -4,6 +4,7 @@ Background QThread workers for automated sequences and calibration sweeps.
 
 from __future__ import annotations
 
+import csv
 import logging
 import os
 import threading
@@ -16,6 +17,8 @@ import numpy as np
 from ...qt import QThread, pyqtSignal
 from ...core.data_manager import DataManager
 from ...core.measurement import MeasurementResult
+from ...core.stitching import acquire_stitched_spectrum, format_window_stem
+from ...utils import conversions
 from .helpers import (
     acquire_spectrum_synchronized,
     format_power_for_filename,
@@ -133,6 +136,7 @@ class BaseSequenceWorker(QThread):
         background: Optional[np.ndarray] = None,
         background_exposure: Optional[float] = None,
         processing_mode: str = "Raw Data",
+        stitch_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__()
         self.hw = hardware_manager
@@ -141,6 +145,7 @@ class BaseSequenceWorker(QThread):
         self.background = background
         self.background_exposure = background_exposure
         self.processing_mode = processing_mode
+        self.stitch_config = stitch_config
         self._running = True
         self._pause_event = threading.Event()
         self._pause_event.set()
@@ -204,51 +209,93 @@ class BaseSequenceWorker(QThread):
         shutter: Any = None,
         close_shutter_after: bool = True,
         allow_filename_collision_suffix: bool = False,
+        stitch_override: Optional[Dict[str, Any]] = None,
+        save_merged: bool = True,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        """Acquire raw 1D spectrum, apply background/normalization, save CSV, and emit signal."""
+        """Acquire 1D or wide-stitched spectrum, apply background/normalization, save CSV, and emit signal."""
         exposure_time = float(cam.get_exposure())
-        x_axis = self._get_spectral_axis(cam)
-
-        raw_data = acquire_spectrum_synchronized(cam, self.hw)
-        if raw_data.ndim == 2:
-            logger.debug(f"Collapsing 2D frame {raw_data.shape} to 1D spectrum")
-            raw_data = np.sum(raw_data, axis=0)
-
-        if close_shutter_after and shutter:
-            shutter.set_shutter(False, channel=self.hw.shutter_channel)
-
+        active_stitch = stitch_override if stitch_override is not None else self.stitch_config
         meta = self._copy_run_metadata()
-        result = MeasurementResult(
-            timestamp=datetime.now(),
-            integration_time=exposure_time,
-            metadata=meta,
-            wavelengths=x_axis,
-            intensities=raw_data,
-            background=self.background,
-            background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None,
-        )
-        result.process(self.processing_mode)
-        processed_data = result.intensities if result.intensities is not None else raw_data
 
-        if step_meta:
-            if "Step" in step_meta:
-                result.metadata["Step"] = step_meta["Step"]
-            if "Laser" in step_meta:
-                laser_dict = result.metadata.setdefault("Laser", {})
-                if isinstance(laser_dict, dict):
-                    laser_dict.update(step_meta["Laser"])
+        if active_stitch:
+            if step_meta:
+                if "Step" in step_meta:
+                    meta["Step"] = step_meta["Step"]
+                if "Laser" in step_meta and isinstance(meta.get("Laser"), dict):
+                    meta["Laser"].update(step_meta["Laser"])
 
-        dm = DataManager(data_root=self.data_dir)
-        fname = f"{step_name}.csv"
-        save_path = os.path.join(self.data_dir, fname)
-        if allow_filename_collision_suffix:
-            collision_idx = 1
-            while os.path.exists(save_path):
-                fname = f"{step_name}_{collision_idx}.csv"
-                save_path = os.path.join(self.data_dir, fname)
-                collision_idx += 1
+            stitch_res = acquire_stitched_spectrum(
+                hw=self.hw,
+                start_nm=float(active_stitch.get("start_nm", 800.0)),
+                end_nm=float(active_stitch.get("end_nm", 1050.0)),
+                overlap_pct=float(active_stitch.get("overlap_pct", 5.0)),
+                edge_trim_pct=float(active_stitch.get("edge_trim_pct", 2.0)),
+                background_mode=str(active_stitch.get("background_mode", "current")),
+                background=self.background,
+                background_exposure_ms=self.background_exposure,
+                processing_mode=self.processing_mode,
+                data_dir=self.data_dir,
+                save_individual=bool(active_stitch.get("save_individual", False)),
+                individual_prefix=step_name,
+                base_metadata=meta,
+                stop_check=lambda: self._running,
+            )
+            if close_shutter_after and shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
 
-        dm.save_spectrum(result, save_path)
+            x_axis = stitch_res.wavelengths_nm
+            processed_data = stitch_res.intensities
+            meta.update(stitch_res.metadata)
+            result = MeasurementResult(
+                timestamp=datetime.now(),
+                integration_time=exposure_time,
+                metadata=meta,
+                wavelengths=x_axis,
+                intensities=processed_data,
+            )
+        else:
+            x_axis = self._get_spectral_axis(cam)
+
+            raw_data = acquire_spectrum_synchronized(cam, self.hw)
+            if raw_data.ndim == 2:
+                logger.debug(f"Collapsing 2D frame {raw_data.shape} to 1D spectrum")
+                raw_data = np.sum(raw_data, axis=0)
+
+            if close_shutter_after and shutter:
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+
+            result = MeasurementResult(
+                timestamp=datetime.now(),
+                integration_time=exposure_time,
+                metadata=meta,
+                wavelengths=x_axis,
+                intensities=raw_data,
+                background=self.background,
+                background_exposure=(self.background_exposure / 1000.0) if self.background_exposure else None,
+            )
+            result.process(self.processing_mode)
+            processed_data = result.intensities if result.intensities is not None else raw_data
+
+            if step_meta:
+                if "Step" in step_meta:
+                    result.metadata["Step"] = step_meta["Step"]
+                if "Laser" in step_meta:
+                    laser_dict = result.metadata.setdefault("Laser", {})
+                    if isinstance(laser_dict, dict):
+                        laser_dict.update(step_meta["Laser"])
+
+        if save_merged:
+            dm = DataManager(data_root=self.data_dir)
+            fname = f"{step_name}.csv"
+            save_path = os.path.join(self.data_dir, fname)
+            if allow_filename_collision_suffix:
+                collision_idx = 1
+                while os.path.exists(save_path):
+                    fname = f"{step_name}_{collision_idx}.csv"
+                    save_path = os.path.join(self.data_dir, fname)
+                    collision_idx += 1
+            dm.save_spectrum(result, save_path)
+
         self.measurement_ready.emit(x_axis, processed_data, step_name)
         return x_axis, processed_data
 
@@ -272,6 +319,7 @@ class LaserHeatingWorker(BaseSequenceWorker):
         processing_mode: str = "Raw Data",
         cooling_delay: float = 1.0,
         start_index: int = 1,
+        stitch_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__(
             hardware_manager=hardware_manager,
@@ -280,6 +328,7 @@ class LaserHeatingWorker(BaseSequenceWorker):
             background=background,
             background_exposure=background_exposure,
             processing_mode=processing_mode,
+            stitch_config=stitch_config,
         )
         self.meas_power_w = meas_power_w
         self.steps = steps
@@ -532,6 +581,7 @@ class MappingWorker(BaseSequenceWorker):
         background_exposure: Optional[float] = None,
         processing_mode: str = "Raw Data",
         stabilization_delay: float = 0.5,
+        stitch_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__(
             hardware_manager=hardware_manager,
@@ -540,6 +590,7 @@ class MappingWorker(BaseSequenceWorker):
             background=background,
             background_exposure=background_exposure,
             processing_mode=processing_mode,
+            stitch_config=stitch_config,
         )
         self.points = points
         self.stabilization_delay = stabilization_delay
@@ -641,6 +692,9 @@ class PolarizationSeriesWorker(BaseSequenceWorker):
         background_exposure: Optional[float] = None,
         processing_mode: str = "Raw Data",
         stabilization_delay: float = 1.0,
+        stitch_config: Optional[Dict[str, Any]] = None,
+        detector_type: str = "camera",
+        detector_id: Optional[str] = None,
     ) -> None:
         super().__init__(
             hardware_manager=hardware_manager,
@@ -649,25 +703,38 @@ class PolarizationSeriesWorker(BaseSequenceWorker):
             background=background,
             background_exposure=background_exposure,
             processing_mode=processing_mode,
+            stitch_config=stitch_config,
         )
         self.device_id = device_id
         self.angles = angles
         self.stabilization_delay = stabilization_delay
+        self.detector_type = detector_type
+        self.detector_id = detector_id
 
     def _execute_sequence(self) -> None:
         rotator = self.hw.get_instrument(self.device_id)
         shutter = self.hw.shutter
-        cam = self.hw.get_spectroscopy_camera()
         acc_cfg = self.hw.get_accessory_config(self.device_id) or {}
         device_label = str(acc_cfg.get("name") or self.DEVICE_LABELS.get(self.device_id, self.device_id))
 
         if not rotator or not rotator.is_connected():
             raise RuntimeError(f"{device_label} (KDC101) not connected")
-        if not cam or not cam.is_connected():
-            raise RuntimeError("Spectrometer camera not connected")
+
+        is_pm = self.detector_type == "power_meter"
+        cam = None
+        pm = None
+        if is_pm:
+            pm = self.hw.get_instrument(self.detector_id or "pm100")
+            if not pm or not pm.is_connected():
+                raise RuntimeError(f"Power meter ({self.detector_id or 'pm100'}) not connected")
+        else:
+            cam = self.hw.get_camera(self.detector_id) if self.detector_id else self.hw.get_spectroscopy_camera()
+            if not cam or not cam.is_connected():
+                raise RuntimeError("Spectrometer camera not connected")
 
         os.makedirs(self.data_dir, exist_ok=True)
         total_steps = len(self.angles)
+        pm_rows: List[Tuple[int, float, float]] = []
 
         for i, target_angle in enumerate(self.angles):
             self._pause_event.wait()
@@ -691,27 +758,49 @@ class PolarizationSeriesWorker(BaseSequenceWorker):
             if shutter:
                 shutter.set_shutter(True, channel=self.hw.shutter_channel)
 
-            exposure_time = float(cam.get_exposure())
-            time.sleep(max(1.0, exposure_time))
-
             a_file = f"{target_angle:.2f}deg".replace(".", ",")
             step_name = f"pol_{step_idx:03d}_{self.device_id}_{a_file}"
-            step_meta = {
-                "Step": {
-                    "Step Type": "Polarization Series",
-                    "Device": device_label,
-                    "Device ID": self.device_id,
-                    "Sequence Step Number": step_idx,
-                    "Target Angle (°)": target_angle,
+
+            if is_pm:
+                assert pm is not None
+                time.sleep(1.0)
+                power_w = float(pm.read_power())
+                if shutter:
+                    shutter.set_shutter(False, channel=self.hw.shutter_channel)
+                pm_rows.append((step_idx, float(target_angle), power_w))
+                self.measurement_ready.emit(np.array([0.0]), np.array([power_w]), step_name)
+            else:
+                assert cam is not None
+                exposure_time = float(cam.get_exposure())
+                time.sleep(max(1.0, exposure_time))
+                step_meta = {
+                    "Step": {
+                        "Step Type": "Polarization Series",
+                        "Device": device_label,
+                        "Device ID": self.device_id,
+                        "Sequence Step Number": step_idx,
+                        "Target Angle (°)": target_angle,
+                    }
                 }
-            }
-            self._save_and_emit_spectrum(
-                cam=cam,
-                step_name=step_name,
-                step_meta=step_meta,
-                shutter=shutter,
-                close_shutter_after=True,
-            )
+                self._save_and_emit_spectrum(
+                    cam=cam,
+                    step_name=step_name,
+                    step_meta=step_meta,
+                    shutter=shutter,
+                    close_shutter_after=True,
+                )
+
+        if is_pm and pm_rows:
+            summary_path = os.path.join(self.data_dir, f"polarization_power_{self.device_id}.csv")
+            with open(summary_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["# MicroPL Polarization Power Data"])
+                writer.writerow(["# Stage", f"{device_label} ({self.device_id})"])
+                writer.writerow(["# Detector", self.detector_id or "pm100"])
+                writer.writerow([])
+                writer.writerow(["Step", "Stage Angle (deg)", "Power (W)"])
+                for r_step, r_ang, r_pw in pm_rows:
+                    writer.writerow([r_step, f"{r_ang:.4f}", f"{r_pw:.6e}"])
 
         if not self._running:
             self.finished.emit(False, "Polarization series aborted by user")
@@ -738,6 +827,7 @@ class PowerSeriesWorker(BaseSequenceWorker):
         background_exposure: Optional[float] = None,
         processing_mode: str = "Raw Data",
         stabilization_delay: float = 2.0,
+        stitch_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__(
             hardware_manager=hardware_manager,
@@ -746,6 +836,7 @@ class PowerSeriesWorker(BaseSequenceWorker):
             background=background,
             background_exposure=background_exposure,
             processing_mode=processing_mode,
+            stitch_config=stitch_config,
         )
         self.powers_w = powers_w
         self.stabilization_delay = stabilization_delay
@@ -841,6 +932,7 @@ class CustomSequenceWorker(BaseSequenceWorker):
         background: Optional[np.ndarray] = None,
         background_exposure: Optional[float] = None,
         processing_mode: str = "Raw Data",
+        default_stitch_config: Optional[Dict[str, Any]] = None,
     ) -> None:
         super().__init__(
             hardware_manager=hardware_manager,
@@ -852,6 +944,7 @@ class CustomSequenceWorker(BaseSequenceWorker):
         )
         self.raw_steps = steps
         self.steps = unroll_custom_sequence(steps)
+        self.default_stitch_config = default_stitch_config or {}
 
     def _execute_sequence(self) -> None:
         polarizer = self.hw.polarizer
@@ -991,8 +1084,149 @@ class CustomSequenceWorker(BaseSequenceWorker):
                     allow_filename_collision_suffix=True,
                 )
 
+            elif action == "Wide Spectrum":
+                if not cam or not cam.is_connected():
+                    raise RuntimeError("Spectrometer camera not connected")
+                if shutter:
+                    shutter.set_shutter(True, channel=self.hw.shutter_channel)
+
+                custom_prefix = str(params.get("prefix", "")).strip()
+                clean_prefix = (
+                    "".join(c for c in custom_prefix if c.isalnum() or c in (" ", "_", "-"))
+                    .strip()
+                    .replace(" ", "_")
+                ) if custom_prefix else ""
+                base_prefix = clean_prefix if clean_prefix else f"wide_step_{orig_step_num:03d}"
+                step_name = f"{base_prefix}_iter{iter_num:02d}" if total_iters > 1 else base_prefix
+
+                merged_cfg = dict(self.default_stitch_config)
+                merged_cfg.update(params)
+                self._save_and_emit_spectrum(
+                    cam=cam,
+                    step_name=step_name,
+                    step_meta=None,
+                    shutter=shutter,
+                    close_shutter_after=True,
+                    allow_filename_collision_suffix=True,
+                    stitch_override=merged_cfg,
+                )
+
         if self._running:
             self.progress.emit(total_steps, "Sequence Complete", 100)
             self.finished.emit(True, "Custom sequence executed successfully.")
         else:
             self.finished.emit(False, "Sequence aborted by user.")
+
+
+class StitchWorker(BaseSequenceWorker):
+    """Background worker to execute a standalone Wide Spectrum scan."""
+
+    _failure_log_label = "Wide spectrum scan failed"
+
+    def __init__(
+        self,
+        hardware_manager: Any,
+        stitch_config: Dict[str, Any],
+        data_dir: str,
+        metadata: Dict[str, Any],
+        background: Optional[np.ndarray] = None,
+        background_exposure: Optional[float] = None,
+        processing_mode: str = "Raw Data",
+    ) -> None:
+        super().__init__(
+            hardware_manager=hardware_manager,
+            data_dir=data_dir,
+            metadata=metadata,
+            background=background,
+            background_exposure=background_exposure,
+            processing_mode=processing_mode,
+            stitch_config=stitch_config,
+        )
+
+    def _execute_sequence(self) -> None:
+        cfg = self.stitch_config or {}
+        cam = self.hw.get_spectroscopy_camera()
+        if not cam or not cam.is_connected():
+            raise RuntimeError("Spectroscopy camera not connected.")
+
+        shutter = getattr(self.hw, "shutter", None)
+        if shutter and shutter.is_connected():
+            shutter.set_shutter(True, channel=self.hw.shutter_channel)
+
+        base_name = str(cfg.get("filename", "")).strip() or f"wide_spectrum_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        if base_name.lower().endswith(".csv"):
+            base_name = base_name[:-4]
+        save_individual = bool(cfg.get("save_individual", False))
+        save_merged = bool(cfg.get("save_merged", True))
+
+        def _format_center(center_nm: float) -> str:
+            unit = getattr(self.hw, "spectral_unit", "nm")
+            if unit == "meV":
+                return f"{float(conversions.nm_to_meV(center_nm)):.1f} meV"
+            if unit in ("cm⁻¹", "cm-1"):
+                return f"{float(conversions.nm_to_inv_cm(center_nm)):.1f} cm⁻¹"
+            return f"{center_nm:.1f} nm"
+
+        def _on_win(idx: int, total: int, spec: Any, wx: np.ndarray, wy: np.ndarray) -> None:
+            pct = round(100.0 * idx / max(1, total))
+            self.progress.emit(idx, f"Window {idx}/{total} ({_format_center(spec.center_nm)})", pct)
+            if save_merged:
+                self.measurement_ready.emit(wx, wy, base_name)
+
+        def _on_indiv(win_data: Any) -> None:
+            if save_individual:
+                win_stem = format_window_stem(
+                    base_name,
+                    win_data.spec.index,
+                    win_data.spec.center_nm,
+                    getattr(self.hw, "spectral_unit", "nm"),
+                )
+                self.measurement_ready.emit(win_data.wavelengths_nm, win_data.intensities, win_stem)
+
+        try:
+            res = acquire_stitched_spectrum(
+                hw=self.hw,
+                start_nm=float(cfg.get("start_nm", 800.0)),
+                end_nm=float(cfg.get("end_nm", 1050.0)),
+                overlap_pct=float(cfg.get("overlap_pct", 5.0)),
+                edge_trim_pct=float(cfg.get("edge_trim_pct", 2.0)),
+                background_mode=str(cfg.get("background_mode", "current")),
+                background=self.background,
+                background_exposure_ms=self.background_exposure,
+                processing_mode=self.processing_mode,
+                data_dir=self.data_dir,
+                save_individual=save_individual,
+                individual_prefix=base_name,
+                base_metadata=self._copy_run_metadata(),
+                stop_check=lambda: self._running,
+                on_window_ready=_on_win,
+                on_individual_window=_on_indiv if save_individual else None,
+            )
+        except InterruptedError:
+            self.finished.emit(False, "Wide spectrum scan aborted by user.")
+            return
+        finally:
+            if shutter and shutter.is_connected():
+                shutter.set_shutter(False, channel=self.hw.shutter_channel)
+
+        if save_merged:
+            meta = self._copy_run_metadata()
+            meta.update(res.metadata)
+            result = MeasurementResult(
+                timestamp=datetime.now(),
+                integration_time=float(cam.get_exposure()),
+                metadata=meta,
+                wavelengths=res.wavelengths_nm,
+                intensities=res.intensities,
+            )
+            dm = DataManager(data_root=self.data_dir)
+            save_path = os.path.join(self.data_dir, f"{base_name}.csv")
+            collision_idx = 1
+            while os.path.exists(save_path):
+                save_path = os.path.join(self.data_dir, f"{base_name}_{collision_idx}.csv")
+                collision_idx += 1
+            dm.save_spectrum(result, save_path)
+            self.measurement_ready.emit(res.wavelengths_nm, res.intensities, os.path.splitext(os.path.basename(save_path))[0])
+
+        self.progress.emit(len(res.windows), "Wide Spectrum Complete", 100)
+        self.finished.emit(True, "Wide spectrum acquisition complete.")

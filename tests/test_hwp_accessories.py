@@ -441,3 +441,297 @@ def test_connect_all_error_summary_popup(monkeypatch):
         app.processEvents()
         HardwareManager._instance = None
         gc.collect()
+
+
+def test_measurement_panel_polar_plot():
+    import gc
+    from pyqtgraph.graphicsItems.ViewBox.ViewBox import ViewBox
+    from micropl.qt import QApplication
+    from micropl.gui.measurement_panel import MeasurementPanel
+
+    ViewBox.AllViews.clear()
+    app = QApplication.instance() or QApplication([])
+    _fresh_manager()
+    panel = MeasurementPanel()
+    try:
+        angles = [0.0, 45.0, 90.0, 135.0, 180.0]
+        panel.on_sequence_started(angles, 0.0, start_index=1)
+        assert panel.monitor_tabs.tabText(panel.monitor_tabs.currentIndex()) == "Polar Plot"
+
+        wl = np.linspace(880.0, 920.0, 64)
+        for i, ang in enumerate(angles, start=1):
+            amp = 100.0 + 400.0 * np.cos(np.deg2rad(2.0 * ang)) ** 2
+            y = np.full_like(wl, amp)
+            label = f"pol_{i:03d}_hwp1_{ang:.2f}deg".replace(".", ",")
+            panel.on_measurement_ready(wl, y, label)
+
+        assert hasattr(panel, "polar_angle_scale_combo")
+        assert panel.polar_angle_scale_combo.currentData() == 2.0
+        assert not hasattr(panel, "polar_metric_combo")
+        assert len(panel._polar_data) == len(angles)
+        assert len(panel.polar_plot.scatter.points()) == len(angles)
+
+        # Switching to 1x (Polarizer) updates plotted angles without changing stored data
+        idx_1x = panel.polar_angle_scale_combo.findData(1.0)
+        assert idx_1x >= 0
+        panel.polar_angle_scale_combo.setCurrentIndex(idx_1x)
+        # 45 deg at 1x -> (x, y) = (val * cos(45°), val * sin(45°)) with x > 0, y > 0
+        pt_1x = panel.polar_plot.scatter.points()[1].pos()
+        assert pt_1x.x() > 0 and pt_1x.y() > 0
+
+        # Switching back to 2x (HWP) -> 45 deg becomes 90 deg -> x ~ 0, y > 0
+        idx_2x = panel.polar_angle_scale_combo.findData(2.0)
+        panel.polar_angle_scale_combo.setCurrentIndex(idx_2x)
+        pt_2x = panel.polar_plot.scatter.points()[1].pos()
+        assert pt_2x.x() > 0 and abs(pt_2x.y()) < 1e-6
+
+        # Offset presets & custom spinbox
+        assert hasattr(panel, "polar_offset_combo")
+        assert hasattr(panel, "polar_offset_spin")
+        assert panel.polar_offset_spin.value() == 0.0
+        tisaph_idx = panel.polar_offset_combo.findText("Ti:Sapphire Laser Polarizer")
+        assert tisaph_idx >= 0
+        panel.polar_offset_combo.setCurrentIndex(tisaph_idx)
+        assert panel.polar_offset_spin.value() == 90.0
+        # With 1x scale and 90 deg offset, stage angle 90 deg (index 2) plots at 0 deg -> x > 0, y ~ 0
+        panel.polar_angle_scale_combo.setCurrentIndex(idx_1x)
+        pt_90_zeroed = next(
+            p.pos() for p in panel.polar_plot.scatter.points() if p.data()["index"] == 2
+        )
+        assert pt_90_zeroed.x() > 0 and abs(pt_90_zeroed.y()) < 1e-6
+        # Custom numeric offset switches combo to "Custom"
+        panel.polar_offset_spin.setValue(30.0)
+        assert panel.polar_offset_combo.currentText() == "Custom"
+        panel.polar_offset_spin.setValue(0.0)
+        assert panel.polar_offset_combo.currentData() == 0.0
+
+        # Clicking a polar point or clicking away preserves user zoom
+        panel.polar_plot.pw.setXRange(-100.0, 100.0, padding=0.0)
+        panel.polar_plot.pw.setYRange(-100.0, 100.0, padding=0.0)
+        zoomed_xr = panel.polar_plot.pw.getViewBox().viewRange()[0]
+
+        panel._on_polar_point_clicked(1)
+        assert panel._selected_polar_idx == 1
+        assert "45.00°" in panel.live_plot_group.title()
+        assert panel.polar_plot.pw.getViewBox().viewRange()[0] == zoomed_xr
+
+        # Clicking away (empty space) clears selection and yellow highlight without resetting zoom
+        panel._on_polar_point_clicked(-1)
+        assert panel._selected_polar_idx == -1
+        assert panel.polar_plot._selected_index == -1
+        assert panel.polar_plot.pw.getViewBox().viewRange()[0] == zoomed_xr
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+        ViewBox.AllViews.clear()
+        HardwareManager._instance = None
+        gc.collect()
+
+
+def test_polarization_with_power_meter_detector(tmp_path):
+    import gc
+    from micropl.qt import QApplication
+    from micropl.gui.automation.polarization_tab import PolarizationSeriesTab
+    from micropl.gui.automation.workers import PolarizationSeriesWorker
+
+    app = QApplication.instance() or QApplication([])
+    hw = _fresh_manager()
+    tab = PolarizationSeriesTab(hw, on_run_clicked=lambda: None)
+    try:
+        items = [tab.pol_detector_combo.itemData(i) for i in range(tab.pol_detector_combo.count())]
+        assert "camera:camera_1" in items
+        assert "power_meter:pm100" in items
+
+        pm_idx = tab.pol_detector_combo.findData("power_meter:pm100")
+        assert pm_idx >= 0
+        tab.pol_detector_combo.setCurrentIndex(pm_idx)
+        assert not tab.pol_wide_chk.isEnabled()
+        assert tab.get_polarization_detector() == ("power_meter", "pm100")
+
+        state = tab.export_state()
+        assert state["detector_type"] == "power_meter"
+        assert state["detector_id"] == "pm100"
+    finally:
+        tab.close()
+        tab.deleteLater()
+        app.processEvents()
+
+    # Worker execution with power meter detector
+    rotator = MagicMock()
+    rotator.is_connected.return_value = True
+    rotator.is_moving.return_value = False
+    pm = MagicMock()
+    pm.is_connected.return_value = True
+    pm.read_power.side_effect = [1.0e-4, 2.5e-4, 4.0e-4]
+
+    hw.instruments["hwp1"] = rotator
+    hw.instruments["pm100"] = pm
+
+    emitted = []
+    worker = PolarizationSeriesWorker(
+        hw,
+        device_id="hwp1",
+        angles=[0.0, 22.5, 45.0],
+        data_dir=str(tmp_path),
+        metadata={},
+        stabilization_delay=0.0,
+        detector_type="power_meter",
+        detector_id="pm100",
+    )
+    worker.measurement_ready.connect(lambda x, y, lbl: emitted.append((float(y[0]), lbl)))
+    with patch("micropl.gui.automation.workers.time.sleep", return_value=None):
+        worker._execute_sequence()
+
+    assert [e[0] for e in emitted] == [1.0e-4, 2.5e-4, 4.0e-4]
+    summary_csv = tmp_path / "polarization_power_hwp1.csv"
+    assert summary_csv.exists()
+    text = summary_csv.read_text()
+    assert "Stage Angle (deg)" in text
+    assert "Polarization Angle (deg)" not in text
+    assert "2.500000e-04" in text
+
+    # Importing polarization_power_*.csv in MeasurementPanel recovers Polar Plot without adding to Spectrum/History
+    from pyqtgraph.graphicsItems.ViewBox.ViewBox import ViewBox
+    from micropl.gui.measurement_panel import MeasurementPanel
+
+    ViewBox.AllViews.clear()
+    panel = MeasurementPanel()
+    try:
+        with patch("micropl.gui.measurement_panel.QFileDialog.getOpenFileNames", return_value=([str(summary_csv)], "")):
+            panel._on_import_spectra()
+        assert len(panel._polar_data) == 3
+        assert len(panel.polar_plot.scatter.points()) == 3
+        assert len(panel._history_data) == 0
+        assert panel.history_list.count() == 1
+        assert panel.history_list.topLevelItemCount() == 1
+        folder_item = panel.history_list.topLevelItem(0)
+        assert folder_item.text(0) == tmp_path.name
+        assert folder_item.child(0).text(0) == "polarization_power_hwp1.csv"
+        assert panel.monitor_tabs.tabText(panel.monitor_tabs.currentIndex()) == "Polar Plot"
+        panel._on_polar_point_clicked(1)
+        assert panel._selected_polar_idx == 1
+
+        # Importing a second polarization power CSV and selecting both overlays them in different colors
+        second_csv = tmp_path / "polarization_power_polarizer.csv"
+        second_csv.write_text(
+            "# MicroPL Polarization Power Data\n"
+            "Step,Stage Angle (deg),Power (W)\n"
+            "1,0.0,5.0e-5\n"
+            "2,45.0,1.5e-4\n"
+            "3,90.0,3.0e-4\n",
+            encoding="utf-8",
+        )
+        with patch("micropl.gui.measurement_panel.QFileDialog.getOpenFileNames", return_value=([str(second_csv)], "")):
+            panel._on_import_spectra()
+        assert folder_item.childCount() == 2
+        # Set 90 deg offset on first file, keep 0 deg on second file
+        folder_item.child(0).setSelected(True)
+        panel.polar_offset_spin.setValue(90.0)
+        folder_item.child(1).setSelected(True)
+        assert not hasattr(panel, "polar_series_combo")
+        assert len(panel._polar_series) == 2
+        assert panel._polar_series[0]["offset"] == 90.0
+        assert panel._polar_series[1]["offset"] == 0.0
+        assert not panel.polar_offset_combo.isEnabled()
+        assert not panel.polar_offset_spin.isEnabled()
+        assert len(panel.polar_plot._extra_curves) == 1
+        assert len(panel.polar_plot.scatter.points()) == 6
+        assert panel.polar_plot._legend is not None
+        legend_ref = panel.polar_plot._legend
+        panel.reset_monitor()
+        assert panel.polar_plot._legend is None
+        assert legend_ref.scene() is None
+        assert panel.polar_offset_spin.isEnabled()
+
+        # Live acquisition uses actual data_dir folder name and saved filename
+        panel.on_sequence_started([0.0], 0.0, start_index=1, data_dir=str(tmp_path / "pol_run_live"))
+        panel.on_measurement_ready(np.array([0.0]), np.array([1.0e-4]), "pol_001_hwp1_0,00deg")
+        live_folder = panel.history_list.topLevelItem(0)
+        assert live_folder.text(0) == "pol_run_live"
+        assert live_folder.child(0).text(0) == "polarization_power_hwp1.csv"
+    finally:
+        panel.close()
+        panel.deleteLater()
+        app.processEvents()
+        ViewBox.AllViews.clear()
+
+    HardwareManager._instance = None
+    gc.collect()
+
+
+def test_kdc101_rotary_shortest_path_modulo_360():
+    from micropl.hardware.kdc101 import ThorlabsKDC101
+
+    rot = ThorlabsKDC101({"serial_number": "27273101", "scale": "PRM1-Z8"})
+    rot._connected = True
+    rot._dev = MagicMock()
+
+    # At 360 deg, requesting 90 deg moves forward to 450 deg (not backwards to 90)
+    rot._dev.get_position.return_value = 360.0
+    rot.move_to(90.0)
+    rot._dev.move_to.assert_called_with(450.0)
+
+    # At 350 deg, requesting 10 deg moves forward +20 deg to 370 deg
+    rot._dev.get_position.return_value = 350.0
+    rot.move_to(10.0)
+    rot._dev.move_to.assert_called_with(370.0)
+
+    # At 10 deg, requesting 350 deg moves backward -20 deg to -10 deg
+    rot._dev.get_position.return_value = 10.0
+    rot.move_to(350.0)
+    rot._dev.move_to.assert_called_with(-10.0)
+
+    # get_position wraps modulo 360 for rotary stage
+    rot._dev.get_position.return_value = 450.0
+    assert abs(rot.get_position() - 90.0) < 1e-6
+
+    # Linear stage (MTS50-Z8) does not wrap
+    lin = ThorlabsKDC101({"serial_number": "27272895", "scale": "MTS50-Z8"})
+    lin._connected = True
+    lin._dev = MagicMock()
+    lin._dev.get_position.return_value = 0.030  # 30 mm
+    lin.move_to(10.0)
+    lin._dev.move_to.assert_called_with(0.010)
+
+
+def test_live_view_sequence_button_enabled_and_standard_missing_popup():
+    import gc
+    from pyqtgraph.graphicsItems.ViewBox.ViewBox import ViewBox
+    from micropl.qt import QApplication
+    from micropl.gui.live_view import LiveView
+
+    ViewBox.AllViews.clear()
+    app = QApplication.instance() or QApplication([])
+    _fresh_manager()
+    lv = LiveView()
+    try:
+        lv._update_camera_controls_enabled(False)
+        assert lv.run_sequence_btn.isEnabled()
+
+        with patch("micropl.gui.live_view.QMessageBox.warning") as mock_warn:
+            ok = lv._check_sequence_instruments(
+                "Laser Heating",
+                [("Spectroscopy Camera", False), ("Polarizer (KDC101)", False)],
+            )
+        assert ok is False
+        mock_warn.assert_called_once()
+        title, body = mock_warn.call_args[0][1], mock_warn.call_args[0][2]
+        assert "Laser Heating" in title
+        assert "Spectroscopy Camera" in body
+        assert "Polarizer (KDC101)" in body
+
+        with patch("micropl.gui.live_view.QMessageBox.warning") as mock_warn_ok:
+            ok_pm = lv._check_sequence_instruments(
+                "Polarization Series",
+                [("Half-Wave Plate 1 (KDC101)", True), ("Power Meter (Power Meter)", True)],
+            )
+        assert ok_pm is True
+        mock_warn_ok.assert_not_called()
+    finally:
+        lv.close()
+        lv.deleteLater()
+        app.processEvents()
+        ViewBox.AllViews.clear()
+        HardwareManager._instance = None
+        gc.collect()

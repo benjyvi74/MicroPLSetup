@@ -4,11 +4,12 @@ Polarization Angle Series Editor tab for AutomationPanel.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from ...qt import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QGridLayout,
@@ -68,6 +69,13 @@ class PolarizationSeriesTab(QGroupBox):
         self.pol_device_combo = QComboBox()
         self.pol_device_combo.setFixedWidth(160)
         table_toolbar.addWidget(self.pol_device_combo)
+
+        table_toolbar.addSpacing(12)
+        table_toolbar.addWidget(QLabel("Detector:"))
+        self.pol_detector_combo = QComboBox()
+        self.pol_detector_combo.setFixedWidth(180)
+        self.pol_detector_combo.currentIndexChanged.connect(self._on_detector_changed)
+        table_toolbar.addWidget(self.pol_detector_combo)
 
         self.refresh_polarization_devices()
         if self.hw.service:
@@ -154,12 +162,17 @@ class PolarizationSeriesTab(QGroupBox):
 
         # Parameters & Run
         param_layout = QHBoxLayout()
-        param_layout.addWidget(QLabel("Stabilization Delay (s):"))
+        param_layout.addWidget(QLabel("Stabilization Delay:"))
         self.pol_stab_spin = QDoubleSpinBox()
         self.pol_stab_spin.setRange(0, 60)
         self.pol_stab_spin.setValue(1.0)
+        self.pol_stab_spin.setSuffix(" s")
         self.pol_stab_spin.setFixedWidth(80)
         param_layout.addWidget(self.pol_stab_spin)
+        param_layout.addSpacing(12)
+        self.pol_wide_chk = QCheckBox("Wide Spectrum")
+        self.pol_wide_chk.setToolTip("Acquire a stitched wide-range spectrum (from Wide Spectrum tab) at each angle step")
+        param_layout.addWidget(self.pol_wide_chk)
         param_layout.addStretch()
 
         self.pol_import_btn, self.pol_export_btn = add_import_export_buttons(
@@ -200,6 +213,54 @@ class PolarizationSeriesTab(QGroupBox):
             if idx >= 0:
                 self.pol_device_combo.setCurrentIndex(idx)
         self.pol_device_combo.blockSignals(False)
+        self.refresh_polarization_detectors()
+
+    def refresh_polarization_detectors(self) -> None:
+        if not hasattr(self, "pol_detector_combo"):
+            return
+        current_data = self.pol_detector_combo.currentData()
+        self.pol_detector_combo.blockSignals(True)
+        self.pol_detector_combo.clear()
+
+        hw_cfg = self.hw.config.get("hardware", {})
+        cameras = hw_cfg.get("cameras", [])
+        enabled_cams = [c for c in cameras if c.get("enabled", False)]
+        default_spec_idx = -1
+        for cam in (enabled_cams or cameras):
+            cam_id = str(cam.get("id", ""))
+            self.pol_detector_combo.addItem(str(cam.get("name", cam_id)), f"camera:{cam_id}")
+            if default_spec_idx < 0 and cam.get("role") == "spectroscopy":
+                default_spec_idx = self.pol_detector_combo.count() - 1
+
+        accessories = hw_cfg.get("accessories", [])
+        pms = [acc for acc in accessories if acc.get("driver") == "pm100"]
+        enabled_pms = [acc for acc in pms if acc.get("enabled", True)]
+        for pm in (enabled_pms or pms):
+            pm_id = str(pm.get("id", ""))
+            self.pol_detector_combo.addItem(str(pm.get("name", pm_id)), f"power_meter:{pm_id}")
+
+        if current_data is not None:
+            idx = self.pol_detector_combo.findData(current_data)
+            if idx >= 0:
+                self.pol_detector_combo.setCurrentIndex(idx)
+        elif default_spec_idx >= 0:
+            self.pol_detector_combo.setCurrentIndex(default_spec_idx)
+        self.pol_detector_combo.blockSignals(False)
+        self._on_detector_changed()
+
+    def _on_detector_changed(self) -> None:
+        if not hasattr(self, "pol_wide_chk"):
+            return
+        det_type, _ = self.get_polarization_detector()
+        is_cam = det_type == "camera"
+        if not is_cam:
+            self.pol_wide_chk.setChecked(False)
+        self.pol_wide_chk.setEnabled(is_cam)
+        self.pol_wide_chk.setToolTip(
+            "Acquire a stitched wide-range spectrum (from Wide Spectrum tab) at each angle step"
+            if is_cam
+            else "Wide Spectrum requires a camera detector"
+        )
 
     def get_polarization_series_steps(self) -> List[float]:
         angles: List[float] = []
@@ -214,6 +275,16 @@ class PolarizationSeriesTab(QGroupBox):
 
     def get_polarization_device_name(self) -> str:
         return str(self.pol_device_combo.currentText())
+
+    def get_polarization_detector(self) -> Tuple[str, str]:
+        data = self.pol_detector_combo.currentData()
+        if isinstance(data, str) and ":" in data:
+            det_type, det_id = data.split(":", 1)
+            return det_type, det_id
+        return "camera", ""
+
+    def get_polarization_detector_name(self) -> str:
+        return str(self.pol_detector_combo.currentText())
 
     def get_pol_stabilization_delay(self) -> float:
         return float(self.pol_stab_spin.value())
@@ -296,14 +367,18 @@ class PolarizationSeriesTab(QGroupBox):
             self.import_state(state)
 
     def export_state(self) -> Dict[str, Any]:
+        det_type, det_id = self.get_polarization_detector()
         return {
             "device_id": self.get_polarization_device_id(),
+            "detector_type": det_type,
+            "detector_id": det_id,
             "start_angle": float(self.pol_start_spin.value()),
             "end_angle": float(self.pol_end_spin.value()),
             "mode": "count" if self.pol_mode_count_radio.isChecked() else "step",
             "num_steps": int(self.pol_steps_spin.value()),
             "step_size": float(self.pol_step_size_spin.value()),
             "stabilization_delay": float(self.pol_stab_spin.value()),
+            "wide_spectrum": bool(self.pol_wide_chk.isChecked()),
             "steps": self.get_polarization_series_steps(),
         }
 
@@ -313,6 +388,11 @@ class PolarizationSeriesTab(QGroupBox):
             idx = self.pol_device_combo.findData(state["device_id"])
             if idx >= 0:
                 self.pol_device_combo.setCurrentIndex(idx)
+        if "detector_type" in state and "detector_id" in state:
+            d_idx = self.pol_detector_combo.findData(f"{state['detector_type']}:{state['detector_id']}")
+            if d_idx >= 0:
+                self.pol_detector_combo.setCurrentIndex(d_idx)
+        self._on_detector_changed()
         if "start_angle" in state:
             self.pol_start_spin.setValue(float(state["start_angle"]))
         if "end_angle" in state:
@@ -327,5 +407,7 @@ class PolarizationSeriesTab(QGroupBox):
             self.pol_step_size_spin.setValue(float(state["step_size"]))
         if "stabilization_delay" in state:
             self.pol_stab_spin.setValue(float(state["stabilization_delay"]))
+        if "wide_spectrum" in state:
+            self.pol_wide_chk.setChecked(bool(state["wide_spectrum"]))
         if "steps" in state:
             self._populate_angle_rows([float(a) for a in state["steps"]])

@@ -878,6 +878,9 @@ class CustomSequenceSummaryDialog(QDialog):
                 
             elif action == "Collect Spectrum":
                 total_s += max(3.0, exposure_s) + exposure_s + 0.5
+
+            elif action == "Wide Spectrum":
+                total_s += max(4, round((float(params.get("end_nm", 1050.0)) - float(params.get("start_nm", 800.0))) / 35.0)) * (exposure_s + 0.5)
                 
         return total_s
 

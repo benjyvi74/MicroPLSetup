@@ -52,10 +52,13 @@ class ThorlabsKDC101(MotorizedDevice):
         if isinstance(self.scale, (int, float)):
             # If a numeric scale is provided (counts per unit), we assume units are already correct
             self._unit_scale: float = 1.0
+            self._is_rotary: bool = bool(self.config.get('is_rotary', False))
         elif "PRM" in str(self.scale).upper() or "ROTARY" in str(self.scale).upper():
             self._unit_scale = 1.0
+            self._is_rotary = True
         else:
             self._unit_scale = 1000.0
+            self._is_rotary = False
             
         # Allow manual override in config
         self._unit_scale = float(self.config.get('unit_scale', self._unit_scale))
@@ -186,12 +189,22 @@ class ThorlabsKDC101(MotorizedDevice):
         if not self.is_connected() or self._dev is None:
             raise RuntimeError("Device not connected")
             
-        logger.info(f"KDC101 (SN: {self.serial_number}) moving to {position:.3f} mm")
+        logger.info(f"KDC101 (SN: {self.serial_number}) moving to {position:.3f} {'deg' if self._is_rotary else 'mm'}")
         target = 0.0
         with self._lock:
             try:
+                effective_pos = position
+                if self._is_rotary:
+                    try:
+                        current_raw = self._read_raw_user_position()
+                        delta = ((position - current_raw + 180.0) % 360.0) - 180.0
+                        if abs(delta + 180.0) < 1e-9 and (position % 360.0) >= (current_raw % 360.0):
+                            delta = 180.0
+                        effective_pos = current_raw + delta
+                    except Exception:
+                        pass
                 # Convert mm to meters for pylablib (or stay in degrees for rotary)
-                target = (self._sign * (position + self.zero_offset)) / self._unit_scale
+                target = (self._sign * (effective_pos + self.zero_offset)) / self._unit_scale
             except Exception as e:
                 logger.error(f"Target calculation failed: {e}")
                 return
@@ -245,6 +258,12 @@ class ThorlabsKDC101(MotorizedDevice):
         except:
             pass
 
+    def _read_raw_user_position(self) -> float:
+        """Read un-wrapped user-unit position (mm or continuous degrees) from controller."""
+        assert self._dev is not None
+        raw_pos = self._dev.get_position()
+        return float((self._sign * (raw_pos * self._unit_scale)) - self.zero_offset)
+
     def get_position(self) -> float:
         if not self.is_connected() or self._dev is None:
             raise RuntimeError("Device not connected")
@@ -257,9 +276,10 @@ class ThorlabsKDC101(MotorizedDevice):
             last_err = None
             for i in range(3):
                 try:
-                    # pylablib returns meters; convert to mm
-                    raw_pos = self._dev.get_position()
-                    return float((self._sign * (raw_pos * self._unit_scale)) - self.zero_offset)
+                    pos = self._read_raw_user_position()
+                    if self._is_rotary:
+                        pos = pos % 360.0
+                    return pos
                 except Exception as e:
                     last_err = e
                     # Check for fatal backend/D2XX errors

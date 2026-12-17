@@ -6,7 +6,7 @@ import time
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 from pathlib import Path
 import numpy as np
 from ..qt import (
@@ -38,7 +38,7 @@ class LiveView(QWidget):
     sig_cam_connect_failed = pyqtSignal(str, str)  # camera_id, error_msg
     
     # Coordination signals for Measurement Monitoring (parity with AutomationPanel)
-    sequence_started = pyqtSignal(list, float, int)
+    sequence_started = pyqtSignal(list, float, int, str)
     step_progress = pyqtSignal(int, str, int)
     measurement_ready = pyqtSignal(np.ndarray, np.ndarray, str)
     sequence_finished = pyqtSignal(bool, str)
@@ -202,6 +202,10 @@ class LiveView(QWidget):
         action_custom = self.run_menu.addAction("Custom Sequence")
         assert action_custom is not None
         action_custom.triggered.connect(self._on_run_custom_sequence_clicked)
+
+        action_wide = self.run_menu.addAction("Wide Spectrum")
+        assert action_wide is not None
+        action_wide.triggered.connect(self._on_run_wide_spectrum_clicked)
         
         self.run_sequence_btn.setMenu(self.run_menu)
 
@@ -711,6 +715,32 @@ class LiveView(QWidget):
                 
         return base_dir
 
+    def _is_spectroscopy_camera_connected(self) -> bool:
+        cam = self.hw.get_spectroscopy_camera()
+        return bool(cam is not None and cam.is_connected())
+
+    def _is_instrument_connected(self, inst_id: str) -> bool:
+        inst = self.hw.get_instrument(inst_id)
+        return bool(inst is not None and inst.is_connected())
+
+    def _is_mono_connected(self) -> bool:
+        return any(m is not None and m.is_connected() for m in self.hw.monochromators.values())
+
+    def _check_sequence_instruments(self, sequence_name: str, checks: List[Tuple[str, bool]]) -> bool:
+        """Validate required instruments before starting a sequence and show a standard popup if any are disconnected."""
+        missing = [label for label, ok in checks if not ok]
+        if not missing:
+            return True
+        bullets = "\n".join(f"• {name}" for name in missing)
+        QMessageBox.warning(
+            self,
+            f"{sequence_name} — Missing Instruments",
+            f"Cannot start {sequence_name} because the following required instrument(s) are not connected:\n\n"
+            f"{bullets}\n\n"
+            "Please connect them in the Hardware panel and try again.",
+        )
+        return False
+
     def _on_run_sequence_clicked(self):
         """Handle 'Run Heating Sequence' button click."""
         main_window = self.window()
@@ -730,6 +760,15 @@ class LiveView(QWidget):
         steps = automation_panel.get_sequence_steps()
         if not steps:
             QMessageBox.warning(self, "Empty Sequence", "The sequence is empty.")
+            return
+
+        req_checks: List[Tuple[str, bool]] = [
+            ("Spectroscopy Camera", self._is_spectroscopy_camera_connected()),
+            ("Polarizer (KDC101)", self._is_instrument_connected("polarizer")),
+        ]
+        if automation_panel.heating_tab.heating_wide_chk.isChecked():
+            req_checks.append(("Monochromator", self._is_mono_connected()))
+        if not self._check_sequence_instruments("Laser Heating", req_checks):
             return
             
         start_idx = automation_panel.start_step_spin.value()
@@ -771,6 +810,11 @@ class LiveView(QWidget):
             processing_mode = self.hw.data_processing_mode
 
             # 2. Start Worker
+            stitch_cfg = (
+                automation_panel.get_wide_spectrum_config()
+                if automation_panel.heating_tab.heating_wide_chk.isChecked()
+                else None
+            )
             self._seq_worker = LaserHeatingWorker(
                 self.hw, meas_power_w, steps, save_dir, 
                 metadata=bg_meta,
@@ -779,14 +823,15 @@ class LiveView(QWidget):
                 processing_mode=processing_mode,
                 cooling_delay=cooling_delay,
                 skip_step_0=dlg.should_skip_step_0(),
-                start_index=start_idx
+                start_index=start_idx,
+                stitch_config=stitch_cfg,
             )
             self._seq_worker.progress.connect(self._on_seq_progress)
             self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
             self._seq_worker.finished.connect(self._on_seq_finished)
             
             # Notify Monitor
-            self.sequence_started.emit(steps, meas_power_w, start_idx)
+            self.sequence_started.emit(steps, meas_power_w, start_idx, save_dir)
             
             # UI State
             self.run_sequence_btn.setEnabled(False)
@@ -826,6 +871,15 @@ class LiveView(QWidget):
             QMessageBox.warning(self, "Empty Sequence", "The power series is empty.")
             return
 
+        req_checks = [
+            ("Spectroscopy Camera", self._is_spectroscopy_camera_connected()),
+            ("Polarizer (KDC101)", self._is_instrument_connected("polarizer")),
+        ]
+        if automation_panel.power_tab.ps_wide_chk.isChecked():
+            req_checks.append(("Monochromator", self._is_mono_connected()))
+        if not self._check_sequence_instruments("Power Series", req_checks):
+            return
+
         from .sequence_dialog import PowerSeriesSummaryDialog
         stab_delay = automation_panel.get_ps_stabilization_delay()
         dlg = PowerSeriesSummaryDialog(powers, stabilization_delay=stab_delay, parent=self)
@@ -858,19 +912,25 @@ class LiveView(QWidget):
             stab_delay = automation_panel.get_ps_stabilization_delay()
 
             # 2. Start Worker
+            stitch_cfg = (
+                automation_panel.get_wide_spectrum_config()
+                if automation_panel.power_tab.is_wide_spectrum_enabled()
+                else None
+            )
             self._seq_worker = PowerSeriesWorker(
                 self.hw, powers, save_dir, metadata=bg_meta,
                 background=self.background_frame,
                 background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
-                stabilization_delay=stab_delay
+                stabilization_delay=stab_delay,
+                stitch_config=stitch_cfg
             )
             self._seq_worker.progress.connect(self._on_seq_progress)
             self._seq_worker.finished.connect(self._on_seq_finished)
             self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
             
             # Notify monitor
-            self.sequence_started.emit(powers, powers[0], 1)
+            self.sequence_started.emit(powers, powers[0], 1, save_dir)
             
             # UI State
             self.run_sequence_btn.setEnabled(False)
@@ -911,6 +971,22 @@ class LiveView(QWidget):
         device_id = automation_panel.get_polarization_device_id()
         device_name = automation_panel.get_polarization_device_name()
         stab_delay = automation_panel.get_pol_stabilization_delay()
+        det_type, det_id = automation_panel.get_polarization_detector()
+        det_name = automation_panel.get_polarization_detector_name()
+
+        pol_checks: List[Tuple[str, bool]] = [
+            (f"{device_name} (KDC101)", self._is_instrument_connected(device_id)),
+        ]
+        if det_type == "power_meter":
+            pol_checks.append((f"{det_name} (Power Meter)", self._is_instrument_connected(det_id or "pm100")))
+        else:
+            cam = self.hw.get_camera(det_id) if det_id else self.hw.get_spectroscopy_camera()
+            cam_ok = bool(cam is not None and cam.is_connected())
+            pol_checks.append((f"Camera ({det_name})" if det_id else "Spectroscopy Camera", cam_ok))
+            if automation_panel.polarization_tab.pol_wide_chk.isChecked():
+                pol_checks.append(("Monochromator", self._is_mono_connected()))
+        if not self._check_sequence_instruments("Polarization Series", pol_checks):
+            return
 
         from .sequence_dialog import PolarizationSeriesSummaryDialog
         dlg = PolarizationSeriesSummaryDialog(
@@ -940,18 +1016,27 @@ class LiveView(QWidget):
                 return
             processing_mode = self.hw.data_processing_mode
 
+            det_type, det_id = automation_panel.get_polarization_detector()
+            stitch_cfg = (
+                automation_panel.get_wide_spectrum_config()
+                if det_type == "camera" and automation_panel.polarization_tab.pol_wide_chk.isChecked()
+                else None
+            )
             self._seq_worker = PolarizationSeriesWorker(
                 self.hw, device_id, angles, save_dir, metadata=bg_meta,
                 background=self.background_frame,
                 background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
-                stabilization_delay=stab_delay
+                stabilization_delay=stab_delay,
+                stitch_config=stitch_cfg,
+                detector_type=det_type,
+                detector_id=det_id,
             )
             self._seq_worker.progress.connect(self._on_seq_progress)
             self._seq_worker.finished.connect(self._on_seq_finished)
             self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
 
-            self.sequence_started.emit(angles, angles[0], 1)
+            self.sequence_started.emit(angles, angles[0], 1, save_dir)
 
             self.run_sequence_btn.setEnabled(False)
             self.run_sequence_btn.setText("Polarization Series Running...")
@@ -1007,6 +1092,16 @@ class LiveView(QWidget):
             QMessageBox.warning(self, "Empty Map", "No valid coordinate points found.")
             return
 
+        map_checks: List[Tuple[str, bool]] = [
+            ("Spectroscopy Camera", self._is_spectroscopy_camera_connected()),
+            ("Stage X (KDC101)", self._is_instrument_connected("stage_x")),
+            ("Stage Y (KDC101)", self._is_instrument_connected("stage_y")),
+        ]
+        if automation_panel.mapping_tab.map_wide_chk.isChecked():
+            map_checks.append(("Monochromator", self._is_mono_connected()))
+        if not self._check_sequence_instruments("2D Mapping", map_checks):
+            return
+
         from .sequence_dialog import MappingSummaryDialog
         stab_delay = automation_panel.map_stab_spin.value()
         dlg = MappingSummaryDialog(points, stabilization_delay=stab_delay, parent=self)
@@ -1037,19 +1132,25 @@ class LiveView(QWidget):
             processing_mode = self.hw.data_processing_mode
             stab_delay = automation_panel.map_stab_spin.value()
 
+            stitch_cfg = (
+                automation_panel.get_wide_spectrum_config()
+                if automation_panel.mapping_tab.map_wide_chk.isChecked()
+                else None
+            )
             self._seq_worker = MappingWorker(
                 self.hw, points, save_dir, metadata=bg_meta,
                 background=self.background_frame,
                 background_exposure=self._background_exposure,
                 processing_mode=processing_mode,
-                stabilization_delay=stab_delay
+                stabilization_delay=stab_delay,
+                stitch_config=stitch_cfg
             )
             self._seq_worker.progress.connect(self._on_seq_progress)
             self._seq_worker.finished.connect(self._on_seq_finished)
             self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
             
             # Notify monitor
-            self.sequence_started.emit(points, 0.0, 1)
+            self.sequence_started.emit(points, 0.0, 1, save_dir)
             
             # UI State
             self.run_sequence_btn.setEnabled(False)
@@ -1090,6 +1191,20 @@ class LiveView(QWidget):
             QMessageBox.warning(self, "Empty Sequence", "The custom sequence is empty.")
             return
 
+        step_types = {str(s.get("type", "")).lower() for s in steps if isinstance(s, dict)}
+        custom_checks: List[Tuple[str, bool]] = []
+        if any("acquire" in t for t in step_types):
+            custom_checks.append(("Spectroscopy Camera", self._is_spectroscopy_camera_connected()))
+        if any("wide" in t for t in step_types):
+            custom_checks.append(("Monochromator", self._is_mono_connected()))
+        if any("power" in t for t in step_types):
+            custom_checks.append(("Polarizer (KDC101)", self._is_instrument_connected("polarizer")))
+        if any("stage" in t or "move" in t for t in step_types):
+            custom_checks.append(("Stage X (KDC101)", self._is_instrument_connected("stage_x")))
+            custom_checks.append(("Stage Y (KDC101)", self._is_instrument_connected("stage_y")))
+        if custom_checks and not self._check_sequence_instruments("Custom Sequence", custom_checks):
+            return
+
         dlg = CustomSequenceSummaryDialog(steps, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1124,14 +1239,15 @@ class LiveView(QWidget):
                 metadata=bg_meta,
                 background=self.background_frame,
                 background_exposure=self._background_exposure,
-                processing_mode=processing_mode
+                processing_mode=processing_mode,
+                default_stitch_config=automation_panel.get_wide_spectrum_config(),
             )
             self._seq_worker.progress.connect(self._on_seq_progress)
             self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
             self._seq_worker.finished.connect(self._on_seq_finished)
             
             # Notify Monitor
-            self.sequence_started.emit(self._seq_worker.steps, 0.0, 1)
+            self.sequence_started.emit(self._seq_worker.steps, 0.0, 1, save_dir)
             
             # UI State
             self.run_sequence_btn.setEnabled(False)
@@ -1150,6 +1266,89 @@ class LiveView(QWidget):
             self.run_sequence_btn.setEnabled(True)
             self.run_sequence_btn.setText("Start Sequence")
             QMessageBox.critical(self, "Error", f"Failed to start sequence: {e}")
+
+    def _on_run_wide_spectrum_clicked(self):
+        """Handle 'Wide Spectrum' selection in the Start Sequence menu."""
+        main_window = self.window()
+        from .automation_panel import AutomationPanel
+        from .automation.workers import StitchWorker
+
+        automation_panel = None
+        if main_window:
+            automation_panel = main_window.findChild(AutomationPanel)
+            if not automation_panel and hasattr(main_window, 'automation_panel'):
+                automation_panel = main_window.automation_panel
+
+        if not automation_panel:
+            QMessageBox.warning(self, "Error", "Could not find Automation Panel.")
+            return
+
+        stitch_cfg = automation_panel.get_wide_spectrum_config()
+        if stitch_cfg["end_nm"] <= stitch_cfg["start_nm"]:
+            QMessageBox.warning(self, "Invalid Range", "End wavelength must be greater than Start wavelength.")
+            return
+        if not stitch_cfg["save_merged"] and not stitch_cfg["save_individual"]:
+            QMessageBox.warning(self, "No Output Selected", "Please enable at least one save option in Wide Spectrum.")
+            return
+
+        wide_checks: List[Tuple[str, bool]] = [
+            ("Spectroscopy Camera", self._is_spectroscopy_camera_connected()),
+            ("Monochromator", self._is_mono_connected()),
+        ]
+        if stitch_cfg.get("background_mode") == "per_window":
+            shutter_ok = bool(self.hw.shutter is not None and self.hw.shutter.is_connected())
+            wide_checks.append(("Shutter", shutter_ok))
+        if not self._check_sequence_instruments("Wide Spectrum", wide_checks):
+            return
+
+        try:
+            bg_meta = self._get_filtered_metadata()
+            p_val = self.manual_power_spin.value()
+            p_unit = self.power_unit_combo.currentText()
+            manual_power_w = p_val * (1e-3 if p_unit == "mW" else 1e-6 if p_unit == "µW" else 1e-9)
+
+            bg_meta['Laser'] = {
+                'Wavelength (nm)': self.laser_wl_box.value(),
+                'Mode': self.laser_mode_combo.currentText(),
+                'Excitation Power (W)': manual_power_w,
+            }
+            bg_meta['Sample Temperature (K)'] = self.sample_temp_box.value()
+            bg_meta['Objective'] = self.objective_box.currentText()
+
+            save_dir = self.save_path_edit.text().strip() or os.getcwd()
+            os.makedirs(save_dir, exist_ok=True)
+            processing_mode = self.hw.data_processing_mode
+
+            self._seq_worker = StitchWorker(
+                self.hw,
+                stitch_cfg,
+                save_dir,
+                metadata=bg_meta,
+                background=self.background_frame,
+                background_exposure=self._background_exposure,
+                processing_mode=processing_mode,
+            )
+            self._seq_worker.progress.connect(self._on_seq_progress)
+            self._seq_worker.measurement_ready.connect(self._on_seq_measurement)
+            self._seq_worker.finished.connect(self._on_seq_finished)
+
+            self.sequence_started.emit([stitch_cfg], 0.0, 1, save_dir)
+
+            self.run_sequence_btn.setEnabled(False)
+            self.run_sequence_btn.setText("Wide Spectrum Running...")
+            self.pause_resume_btn.setEnabled(True)
+            self.pause_resume_btn.setIcon(self.icon_pause)
+            self.pause_resume_btn.setToolTip("Pause Sequence")
+            self.abort_sequence_btn.setEnabled(True)
+            self.bg_status_label.setText("SEQUENCE RUNNING")
+            self.bg_status_label.setStyleSheet("color: red; font-weight: bold;")
+
+            self._seq_worker.start()
+        except Exception as e:
+            logger.error(f"Failed to start wide spectrum scan: {e}")
+            self.run_sequence_btn.setEnabled(True)
+            self.run_sequence_btn.setText("Start Sequence")
+            QMessageBox.critical(self, "Error", f"Failed to start wide spectrum scan: {e}")
 
     def _on_seq_progress(self, step_idx, status, percent):
 
@@ -1544,8 +1743,7 @@ class LiveView(QWidget):
             self.stop_live_view()
             
         self.pixel_dev_box.setEnabled(enabled)
-        self.run_sequence_btn.setEnabled(enabled)
-        
+
         # Snapshot button requires a camera
         self.save_btn.setEnabled(enabled)
         

@@ -9,6 +9,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from ...qt import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -99,9 +100,10 @@ class LaserHeatingTab(QGroupBox):
         self.bulk_dur_spin = QDoubleSpinBox()
         self.bulk_dur_spin.setRange(0.1, 3600)
         self.bulk_dur_spin.setValue(1.0)
-        self.bulk_dur_spin.setFixedWidth(75)
+        self.bulk_dur_spin.setSuffix(" s")
+        self.bulk_dur_spin.setFixedWidth(80)
         bulk_layout.addWidget(self.bulk_dur_spin)
-        bulk_layout.addWidget(QLabel("s each"))
+        bulk_layout.addWidget(QLabel("each"))
 
         insert_bulk_btn = QPushButton("Insert Steps")
         insert_bulk_btn.setFixedWidth(100)
@@ -132,12 +134,17 @@ class LaserHeatingTab(QGroupBox):
 
         ctrl_layout.addSpacing(20)
 
-        ctrl_layout.addWidget(QLabel("Cooling Delay (s):"))
+        ctrl_layout.addWidget(QLabel("Cooling Delay:"))
         self.cooling_delay_spin = QDoubleSpinBox()
         self.cooling_delay_spin.setRange(0, 60)
         self.cooling_delay_spin.setValue(1.0)
+        self.cooling_delay_spin.setSuffix(" s")
         self.cooling_delay_spin.setToolTip("Wait time after heating pulse to return to cryostat temperature")
         ctrl_layout.addWidget(self.cooling_delay_spin)
+        ctrl_layout.addSpacing(12)
+        self.heating_wide_chk = QCheckBox("Wide Spectrum")
+        self.heating_wide_chk.setToolTip("Acquire a stitched wide-range spectrum (from Wide Spectrum tab) at each PL step")
+        ctrl_layout.addWidget(self.heating_wide_chk)
         ctrl_layout.addStretch()
 
         self.heating_import_btn, self.heating_export_btn = add_import_export_buttons(
@@ -333,6 +340,7 @@ class LaserHeatingTab(QGroupBox):
             "bulk_count": int(self.bulk_n_spin.value()),
             "bulk_power_w": self.bulk_power_combo.currentData(),
             "bulk_duration": float(self.bulk_dur_spin.value()),
+            "wide_spectrum": bool(self.heating_wide_chk.isChecked()),
             "steps": steps_state,
         }
 
@@ -350,6 +358,8 @@ class LaserHeatingTab(QGroupBox):
             select_nearest_power_in_combo(self.bulk_power_combo, float(state["bulk_power_w"]))
         if "bulk_duration" in state:
             self.bulk_dur_spin.setValue(float(state["bulk_duration"]))
+        if "wide_spectrum" in state:
+            self.heating_wide_chk.setChecked(bool(state["wide_spectrum"]))
 
         if "steps" in state:
             self.heating_table.setRowCount(0)

@@ -221,6 +221,11 @@ hardware:
 
 acquisition:
   objective_lenses: ["20x", "40x", "63x", "None"]
+  polarization_offsets:
+    - name: "None (0°)"
+      offset: 0.0
+    - name: "Ti:Sapphire Laser Polarizer"
+      offset: 90.0
 
 paths:
   data_root: "C:/Users/al-jd215257/Desktop/Data"

@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from ...qt import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFrame,
@@ -111,53 +112,60 @@ class XYMappingTab(QGroupBox):
         range_vlayout.setSpacing(5)
 
         x_row = QHBoxLayout()
-        x_lbl = QLabel("X range (mm):")
-        x_lbl.setFixedWidth(85)
+        x_lbl = QLabel("X range:")
+        x_lbl.setFixedWidth(60)
         x_row.addWidget(x_lbl)
         self.map_x_start = QDoubleSpinBox()
         self.map_x_start.setRange(0.0, max_limit)
         self.map_x_start.setKeyboardTracking(False)
-        self.map_x_start.setFixedWidth(75)
+        self.map_x_start.setSuffix(" mm")
+        self.map_x_start.setFixedWidth(85)
         x_row.addWidget(self.map_x_start)
         x_row.addWidget(QLabel("to"))
         self.map_x_end = QDoubleSpinBox()
         self.map_x_end.setRange(0.0, max_limit)
         self.map_x_end.setKeyboardTracking(False)
-        self.map_x_end.setFixedWidth(75)
+        self.map_x_end.setSuffix(" mm")
+        self.map_x_end.setFixedWidth(85)
         x_row.addWidget(self.map_x_end)
         x_row.addSpacing(10)
-        x_row.addWidget(QLabel("Step (mm):"))
+        x_row.addWidget(QLabel("Step:"))
         self.map_x_step = QDoubleSpinBox()
         self.map_x_step.setRange(0.001, max_limit)
         self.map_x_step.setValue(5.0)
         self.map_x_step.setSingleStep(1.0)
-        self.map_x_step.setFixedWidth(75)
+        self.map_x_step.setSuffix(" mm")
+        self.map_x_step.setFixedWidth(85)
         x_row.addWidget(self.map_x_step)
         x_row.addStretch()
         range_vlayout.addLayout(x_row)
 
         y_row = QHBoxLayout()
-        y_lbl = QLabel("Y range (mm):")
-        y_lbl.setFixedWidth(85)
+        y_lbl = QLabel("Y range:")
+        y_lbl.setFixedWidth(60)
         y_row.addWidget(y_lbl)
         self.map_y_start = QDoubleSpinBox()
         self.map_y_start.setRange(0.0, max_limit)
         self.map_y_start.setKeyboardTracking(False)
-        self.map_y_start.setFixedWidth(75)
+        self.map_y_start.setSuffix(" mm")
+        self.map_y_start.setFixedWidth(85)
         y_row.addWidget(self.map_y_start)
         y_row.addWidget(QLabel("to"))
         self.map_y_end = QDoubleSpinBox()
         self.map_y_end.setRange(0.0, max_limit)
         self.map_y_end.setKeyboardTracking(False)
-        self.map_y_end.setFixedWidth(75)
+        self.map_y_end.setSuffix(" mm")
+        self.map_y_end.setFixedWidth(85)
         y_row.addWidget(self.map_y_end)
         y_row.addSpacing(10)
-        y_row.addWidget(QLabel("Step (mm):"))
+        x_row_lbl = QLabel("Step:")
+        y_row.addWidget(x_row_lbl)
         self.map_y_step = QDoubleSpinBox()
         self.map_y_step.setRange(0.001, max_limit)
         self.map_y_step.setValue(5.0)
         self.map_y_step.setSingleStep(1.0)
-        self.map_y_step.setFixedWidth(75)
+        self.map_y_step.setSuffix(" mm")
+        self.map_y_step.setFixedWidth(85)
         y_row.addWidget(self.map_y_step)
         y_row.addStretch()
         range_vlayout.addLayout(y_row)
@@ -206,12 +214,17 @@ class XYMappingTab(QGroupBox):
 
         # Controls
         ctrl_layout = QHBoxLayout()
-        ctrl_layout.addWidget(QLabel("Stabilization Delay (s):"))
+        ctrl_layout.addWidget(QLabel("Stabilization Delay:"))
         self.map_stab_spin = QDoubleSpinBox()
         self.map_stab_spin.setRange(0, 10)
         self.map_stab_spin.setValue(1.0)
+        self.map_stab_spin.setSuffix(" s")
         self.map_stab_spin.setFixedWidth(80)
         ctrl_layout.addWidget(self.map_stab_spin)
+        ctrl_layout.addSpacing(12)
+        self.map_wide_chk = QCheckBox("Wide Spectrum")
+        self.map_wide_chk.setToolTip("Acquire a stitched wide-range spectrum (from Wide Spectrum tab) at each XY map point")
+        ctrl_layout.addWidget(self.map_wide_chk)
         ctrl_layout.addStretch()
 
         self.map_import_btn, self.map_export_btn = add_import_export_buttons(
@@ -410,6 +423,7 @@ class XYMappingTab(QGroupBox):
             "y_end": float(self.map_y_end.value()),
             "y_step": float(self.map_y_step.value()),
             "stabilization_delay": float(self.map_stab_spin.value()),
+            "wide_spectrum": bool(self.map_wide_chk.isChecked()),
         }
 
     def import_state(self, state: Dict[str, Any]) -> None:
@@ -449,6 +463,8 @@ class XYMappingTab(QGroupBox):
                 self.map_y_step.setValue(float(state["y_step"]))
             if "stabilization_delay" in state:
                 self.map_stab_spin.setValue(float(state["stabilization_delay"]))
+            if "wide_spectrum" in state:
+                self.map_wide_chk.setChecked(bool(state["wide_spectrum"]))
         finally:
             for w in widgets:
                 w.blockSignals(False)

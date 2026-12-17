@@ -3,7 +3,7 @@ Plot widgets for high-performance data visualization using PyQtGraph.
 """
 
 import logging
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
 import numpy as np
 
 from ..qt import (
@@ -1121,5 +1121,266 @@ class SpatialMapWidget(QWidget):
         _cleanup_plot_host(self)
 
     def closeEvent(self, event):
+        self.cleanup()
+        super().closeEvent(event)
+
+
+class PolarPlotWidget(QWidget):
+    """Interactive PyQtGraph polar plot for polarization-resolved measurements."""
+
+    point_clicked = pyqtSignal(int)  # history index
+    SERIES_COLORS = [
+        "#00e5ff",
+        "#ff5252",
+        "#69f0ae",
+        "#ffd740",
+        "#e040fb",
+        "#ff9100",
+        "#40c4ff",
+        "#ff80ab",
+    ]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        self.pw = pg.PlotWidget()
+        self.pw.setBackground("#111111")
+        self.pw.setAspectLocked(True)
+        self.pw.showAxis("left", False)
+        self.pw.showAxis("bottom", False)
+        self.pw.setMouseEnabled(x=True, y=True)
+        layout.addWidget(self.pw)
+
+        self._grid_items: List[Any] = []
+        self._extra_curves: List[pg.PlotDataItem] = []
+        self._legend: Optional[pg.LegendItem] = None
+        self._selected_index: int = -1
+        self._last_r_max: Optional[float] = None
+        self.curve = pg.PlotDataItem(pen=pg.mkPen(self.SERIES_COLORS[0], width=2))
+        self.curve.setZValue(10)
+        self.pw.addItem(self.curve)
+
+        self.scatter = pg.ScatterPlotItem(size=9, hoverable=True)
+        self.scatter.setZValue(20)
+        self.scatter.sigClicked.connect(self._on_scatter_clicked)
+        self.pw.addItem(self.scatter)
+
+        self.pw.scene().sigMouseClicked.connect(self._on_scene_clicked)
+
+        self._draw_grid(1.0, reset_range=True)
+        self._last_r_max = None
+
+    def _on_scene_clicked(self, ev) -> None:
+        """Clear selection highlight when left-clicking empty space in the plot."""
+        if ev.button() != pg.QtCore.Qt.MouseButton.LeftButton:
+            return
+        scene_pos = ev.scenePos()
+        vb = self.pw.getPlotItem().vb
+        if not vb.sceneBoundingRect().contains(scene_pos):
+            return
+        view_pos = vb.mapSceneToView(scene_pos)
+        if len(self.scatter.pointsAt(view_pos)) == 0 and self._selected_index != -1:
+            self._selected_index = -1
+            self.point_clicked.emit(-1)
+
+    def _on_scatter_clicked(self, _scatter, points):
+        if len(points) > 0:
+            data = points[0].data()
+            if isinstance(data, dict) and "index" in data:
+                self._selected_index = int(data["index"])
+                self.point_clicked.emit(self._selected_index)
+
+    def _clear_grid(self) -> None:
+        for item in self._grid_items:
+            self.pw.removeItem(item)
+        self._grid_items.clear()
+
+    def _draw_grid(self, r_max: float, reset_range: bool = True) -> None:
+        self._clear_grid()
+        r_max = max(float(r_max), 1e-12)
+        self._last_r_max = r_max
+        ring_pen = pg.mkPen("#3d3d3d", width=1, style=Qt.PenStyle.DashLine)
+        outer_pen = pg.mkPen("#666666", width=1.2)
+        spoke_pen = pg.mkPen("#333333", width=1)
+        thetas = np.linspace(0.0, 2.0 * np.pi, 181)
+
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            r = r_max * frac
+            pen = outer_pen if frac == 1.0 else ring_pen
+            ring = pg.PlotDataItem(r * np.cos(thetas), r * np.sin(thetas), pen=pen)
+            ring.setZValue(-20)
+            self.pw.addItem(ring)
+            self._grid_items.append(ring)
+
+            lbl = pg.TextItem(f"{r:.3g}", color="#9a9a9a", anchor=(0.5, 1.1))
+            lbl.setPos(r * np.cos(np.deg2rad(45.0)), r * np.sin(np.deg2rad(45.0)))
+            lbl.setZValue(-10)
+            self.pw.addItem(lbl)
+            self._grid_items.append(lbl)
+
+        for deg in range(0, 360, 30):
+            rad = np.deg2rad(deg)
+            spoke = pg.PlotDataItem(
+                [0.0, r_max * np.cos(rad)],
+                [0.0, r_max * np.sin(rad)],
+                pen=spoke_pen,
+            )
+            spoke.setZValue(-20)
+            self.pw.addItem(spoke)
+            self._grid_items.append(spoke)
+
+            lbl_r = r_max * 1.12
+            lbl = pg.TextItem(f"{deg}°", color="#cccccc", anchor=(0.5, 0.5))
+            lbl.setPos(lbl_r * np.cos(rad), lbl_r * np.sin(rad))
+            lbl.setZValue(-10)
+            self.pw.addItem(lbl)
+            self._grid_items.append(lbl)
+
+        if reset_range:
+            lim = r_max * 1.24
+            self.pw.setXRange(-lim, lim, padding=0.0)
+            self.pw.setYRange(-lim, lim, padding=0.0)
+
+    def _clear_extra_curves(self) -> None:
+        for item in self._extra_curves:
+            self.pw.removeItem(item)
+        self._extra_curves.clear()
+        if self._legend is not None:
+            self._legend.clear()
+            self._legend.hide()
+            scene = self._legend.scene()
+            if scene is not None:
+                scene.removeItem(self._legend)
+            self._legend = None
+
+    def update_polar_data(
+        self,
+        angles_deg: List[float],
+        values: List[float],
+        indices: Optional[List[int]] = None,
+        selected_index: int = -1,
+    ) -> None:
+        """Plot (angle_deg, intensity) points sorted by angle on polar axes."""
+        if not angles_deg or not values or len(angles_deg) != len(values):
+            self.clear()
+            return
+
+        idx_list = indices if indices is not None and len(indices) == len(angles_deg) else list(range(len(angles_deg)))
+        self.update_polar_series(
+            [{"angles_deg": angles_deg, "values": values, "indices": idx_list, "label": ""}],
+            selected_index=selected_index,
+        )
+
+    def update_polar_series(
+        self,
+        series_list: List[Dict[str, Any]],
+        selected_index: int = -1,
+    ) -> None:
+        """Plot one or more polarization series in distinct colors on polar axes."""
+        valid_series = [
+            s
+            for s in series_list
+            if s.get("angles_deg") and s.get("values") and len(s["angles_deg"]) == len(s["values"])
+        ]
+        if not valid_series:
+            self.clear()
+            return
+
+        self._selected_index = selected_index
+        self._clear_extra_curves()
+
+        prepared = []
+        global_max = 0.0
+        for s_idx, s in enumerate(valid_series):
+            angles_deg = s["angles_deg"]
+            values = s["values"]
+            idx_list = s.get("indices")
+            if not idx_list or len(idx_list) != len(angles_deg):
+                idx_list = list(range(len(angles_deg)))
+            rows = sorted(
+                zip(angles_deg, values, idx_list),
+                key=lambda item: float(item[0]) % 360.0,
+            )
+            sorted_angles = np.array([float(r[0]) for r in rows], dtype=np.float64)
+            sorted_vals = np.array([max(0.0, float(r[1])) for r in rows], dtype=np.float64)
+            if sorted_vals.size > 0:
+                global_max = max(global_max, float(np.max(sorted_vals)))
+            color = self.SERIES_COLORS[s_idx % len(self.SERIES_COLORS)]
+            prepared.append((rows, sorted_angles, sorted_vals, color, str(s.get("label", ""))))
+
+        r_max = global_max if global_max > 0.0 else 1.0
+        r_max *= 1.05
+        if self._last_r_max is None or not np.isclose(r_max, self._last_r_max, rtol=1e-6, atol=1e-12):
+            self._draw_grid(r_max, reset_range=True)
+
+        show_legend = len(prepared) > 1 and any(p[4] for p in prepared)
+        if show_legend:
+            self._legend = pg.LegendItem(offset=(10, 10))
+            self._legend.setParentItem(self.pw.getPlotItem())
+
+        spots = []
+        sel_brush = pg.mkBrush("#ffeb3b")
+        normal_pen = pg.mkPen("#ffffff", width=1)
+        sel_pen = pg.mkPen("#ff9800", width=2)
+
+        for s_idx, (rows, sorted_angles, sorted_vals, color, lbl) in enumerate(prepared):
+            rads = np.deg2rad(sorted_angles)
+            xs = sorted_vals * np.cos(rads)
+            ys = sorted_vals * np.sin(rads)
+
+            if sorted_angles.size >= 3:
+                mod_angles = np.sort(np.mod(sorted_angles, 360.0))
+                span = float(mod_angles[-1] - mod_angles[0])
+                if span >= 300.0:
+                    xs_line = np.append(xs, xs[0])
+                    ys_line = np.append(ys, ys[0])
+                else:
+                    xs_line, ys_line = xs, ys
+            else:
+                xs_line, ys_line = xs, ys
+
+            pen = pg.mkPen(color, width=2)
+            if s_idx == 0:
+                self.curve.setPen(pen)
+                self.curve.setData(xs_line, ys_line)
+                curve_item = self.curve
+            else:
+                curve_item = pg.PlotDataItem(xs_line, ys_line, pen=pen)
+                curve_item.setZValue(10)
+                self.pw.addItem(curve_item)
+                self._extra_curves.append(curve_item)
+
+            if self._legend is not None and lbl:
+                self._legend.addItem(curve_item, lbl)
+
+            normal_brush = pg.mkBrush(color)
+            for (_, val, hist_idx), x_v, y_v, ang in zip(rows, xs, ys, sorted_angles):
+                is_sel = hist_idx == selected_index
+                spots.append(
+                    {
+                        "pos": (float(x_v), float(y_v)),
+                        "size": 12 if is_sel else 8,
+                        "brush": sel_brush if is_sel else normal_brush,
+                        "pen": sel_pen if is_sel else normal_pen,
+                        "data": {"index": hist_idx, "angle": float(ang), "value": float(val)},
+                    }
+                )
+        self.scatter.setData(spots)
+
+    def clear(self) -> None:
+        self._selected_index = -1
+        self._last_r_max = None
+        self._clear_extra_curves()
+        self.curve.setData([], [])
+        self.scatter.setData([])
+        self._draw_grid(1.0, reset_range=True)
+        self._last_r_max = None
+
+    def cleanup(self) -> None:
+        _cleanup_plot_host(self)
+
+    def closeEvent(self, event) -> None:
         self.cleanup()
         super().closeEvent(event)

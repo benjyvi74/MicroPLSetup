@@ -34,7 +34,7 @@ from .helpers import (
     remove_selected_table_rows,
     select_nearest_power_in_combo,
 )
-from .widgets import LoopParamWidget, ReorderableTableWidget
+from .widgets import LoopParamWidget, ReorderableTableWidget, WideSpectrumParamWidget
 
 
 class CustomSequenceSection(QGroupBox):
@@ -175,6 +175,9 @@ class CustomSequenceSection(QGroupBox):
             edit = QLineEdit()
             edit.setPlaceholderText(f"Prefix (default: step_{row + 1:03d})")
             self.custom_seq_table.setCellWidget(row, 2, edit)
+        elif action == "Wide Spectrum":
+            wide_widget = WideSpectrumParamWidget()
+            self.custom_seq_table.setCellWidget(row, 2, wide_widget)
         elif action == "Repeat / Loop":
             default_to = max(1, row)
             total_rows = max(1, self.custom_seq_table.rowCount())
@@ -227,6 +230,8 @@ class CustomSequenceSection(QGroupBox):
             prefix = param_widget.text().strip()
             if prefix:
                 params["prefix"] = prefix
+        elif action == "Wide Spectrum" and isinstance(param_widget, WideSpectrumParamWidget):
+            params.update(param_widget.get_values())
 
         c_item = self.custom_seq_table.item(row, 3)
         comment = c_item.text() if c_item is not None else ""
@@ -277,6 +282,8 @@ class CustomSequenceSection(QGroupBox):
             elif action == "Collect Spectrum" and isinstance(param_widget, QLineEdit):
                 if "prefix" in params:
                     param_widget.setText(str(params["prefix"]))
+            elif action == "Wide Spectrum" and isinstance(param_widget, WideSpectrumParamWidget):
+                param_widget.set_values(params)
 
             self.custom_seq_table.setItem(row, 3, QTableWidgetItem(str(data.get("comment", ""))))
         finally:

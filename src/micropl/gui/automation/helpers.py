@@ -52,6 +52,7 @@ CUSTOM_SEQUENCE_ACTIONS: List[str] = [
     "Move Stage X",
     "Move Stage Y",
     "Collect Spectrum",
+    "Wide Spectrum",
     "Repeat / Loop",
 ]
 

@@ -106,6 +106,81 @@ class LoopParamWidget(QWidget):
         self.to_spin.setMaximum(m)
 
 
+class WideSpectrumParamWidget(QWidget):
+    """Compact widget to configure Wide Spectrum step parameters in Custom Sequence."""
+
+    valueChanged = pyqtSignal()
+
+    def __init__(
+        self,
+        start_nm: float = 800.0,
+        end_nm: float = 1050.0,
+        overlap_pct: float = 15.0,
+        prefix: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 1, 4, 1)
+        layout.setSpacing(4)
+
+        self.start_spin = QDoubleSpinBox()
+        self.start_spin.setRange(100.0, 5000.0)
+        self.start_spin.setDecimals(1)
+        self.start_spin.setValue(start_nm)
+        self.start_spin.setSuffix(" nm")
+        self.start_spin.setFixedWidth(82)
+
+        self.end_spin = QDoubleSpinBox()
+        self.end_spin.setRange(100.0, 5000.0)
+        self.end_spin.setDecimals(1)
+        self.end_spin.setValue(end_nm)
+        self.end_spin.setSuffix(" nm")
+        self.end_spin.setFixedWidth(82)
+
+        self.overlap_spin = QDoubleSpinBox()
+        self.overlap_spin.setRange(0.0, 80.0)
+        self.overlap_spin.setDecimals(1)
+        self.overlap_spin.setValue(overlap_pct)
+        self.overlap_spin.setSuffix(" %")
+        self.overlap_spin.setFixedWidth(64)
+
+        self.prefix_edit = QLineEdit(prefix)
+        self.prefix_edit.setPlaceholderText("prefix")
+        self.prefix_edit.setMinimumWidth(70)
+
+        layout.addWidget(self.start_spin)
+        layout.addWidget(QLabel("→"))
+        layout.addWidget(self.end_spin)
+        layout.addWidget(self.overlap_spin)
+        layout.addWidget(self.prefix_edit)
+
+        for w in (self.start_spin, self.end_spin, self.overlap_spin):
+            w.valueChanged.connect(lambda *_: self.valueChanged.emit())
+        self.prefix_edit.textChanged.connect(lambda *_: self.valueChanged.emit())
+
+    def get_values(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "start_nm": float(self.start_spin.value()),
+            "end_nm": float(self.end_spin.value()),
+            "overlap_pct": float(self.overlap_spin.value()),
+        }
+        prefix = self.prefix_edit.text().strip()
+        if prefix:
+            out["prefix"] = prefix
+        return out
+
+    def set_values(self, params: dict[str, Any]) -> None:
+        if "start_nm" in params:
+            self.start_spin.setValue(float(params["start_nm"]))
+        if "end_nm" in params:
+            self.end_spin.setValue(float(params["end_nm"]))
+        if "overlap_pct" in params:
+            self.overlap_spin.setValue(float(params["overlap_pct"]))
+        if "prefix" in params:
+            self.prefix_edit.setText(str(params["prefix"]))
+
+
 class NumericTableWidgetItem(QTableWidgetItem):
     """QTableWidgetItem that sorts numerically instead of alphabetically when possible."""
 

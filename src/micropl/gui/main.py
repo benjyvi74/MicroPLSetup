@@ -14,7 +14,7 @@ from ..qt import (
     QTabWidget, QStatusBar, Qt, QAction, QSplitter,
     QSizePolicy, QLabel, QMessageBox, QTimer,
     QFileDialog, QInputDialog, QDesktopServices, QUrl, QKeySequence, QMenu,
-    pyqtSignal, pyqtSlot
+    apply_light_theme, pyqtSignal, pyqtSlot
 )
 
 from .automation_panel import AutomationPanel
@@ -713,7 +713,7 @@ def main(app=None, splash=None):
     # Fallback if run directly without run.py
     if app is None:
         app = QApplication(sys.argv)
-        app.setStyle('Fusion')
+        apply_light_theme(app)
         
     if splash: 
         splash.set_progress(10, "Initializing Main Window...")

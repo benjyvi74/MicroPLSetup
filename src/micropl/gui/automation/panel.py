@@ -36,6 +36,7 @@ from .heating_tab import LaserHeatingTab
 from .mapping_tab import XYMappingTab
 from .polarization_tab import PolarizationSeriesTab
 from .power_tab import PowerSeriesTab
+from .stitching_tab import WideSpectrumTab
 from .widgets import MapPreviewWidget, ReorderableTableWidget
 from .workers import (
     LaserHeatingWorker,
@@ -51,7 +52,7 @@ class AutomationPanel(QWidget):
     """Widget for power calibration and automated sequence procedures."""
 
     # Coordination signals for Measurement Monitoring
-    sequence_started = pyqtSignal(list, float, int)
+    sequence_started = pyqtSignal(list, float, int, str)
     step_progress = pyqtSignal(int, str, int)
     measurement_ready = pyqtSignal(np.ndarray, np.ndarray, str)
     sequence_finished = pyqtSignal(bool, str)
@@ -102,6 +103,9 @@ class AutomationPanel(QWidget):
 
         self.mapping_tab = XYMappingTab(self.hw, self._on_run_mapping, self)
         self.seq_tabs.addTab(self.mapping_tab, "XY Mapping")
+
+        self.stitching_tab = WideSpectrumTab(self.hw, self)
+        self.seq_tabs.addTab(self.stitching_tab, "Wide Spectrum")
 
         splitter.addWidget(self.seq_tabs)
         splitter.setStretchFactor(0, 1)
@@ -343,11 +347,20 @@ class AutomationPanel(QWidget):
     def get_polarization_device_name(self) -> str:
         return self.polarization_tab.get_polarization_device_name()
 
+    def get_polarization_detector(self) -> Tuple[str, str]:
+        return self.polarization_tab.get_polarization_detector()
+
+    def get_polarization_detector_name(self) -> str:
+        return self.polarization_tab.get_polarization_detector_name()
+
     def get_pol_stabilization_delay(self) -> float:
         return self.polarization_tab.get_pol_stabilization_delay()
 
     def get_custom_sequence_steps(self) -> List[Dict[str, Any]]:
         return self.custom_section.get_custom_sequence_steps()
+
+    def get_wide_spectrum_config(self) -> Dict[str, Any]:
+        return self.stitching_tab.get_config()
 
     def _on_generate_map(self) -> None:
         self.mapping_tab.on_generate_map()
@@ -395,6 +408,7 @@ class AutomationPanel(QWidget):
         stab_delay = self.get_pol_stabilization_delay()
         background, bg_exp = self._get_live_view_background()
 
+        det_type, det_id = self.get_polarization_detector()
         worker = PolarizationSeriesWorker(
             self.hw,
             device_id,
@@ -405,13 +419,15 @@ class AutomationPanel(QWidget):
             background_exposure=bg_exp,
             processing_mode=processing_mode,
             stabilization_delay=stab_delay,
+            detector_type=det_type,
+            detector_id=det_id,
         )
         worker.progress.connect(self._on_pol_progress)
         worker.finished.connect(self._on_pol_finished)
         worker.measurement_ready.connect(self.measurement_ready.emit)
         self._worker = worker
 
-        self.sequence_started.emit(angles, angles[0], 1)
+        self.sequence_started.emit(angles, angles[0], 1, data_dir)
 
         self.polarization_tab.pol_run_btn.setText("STOP POLARIZATION SERIES")
         self.polarization_tab.pol_run_btn.setStyleSheet("background-color: #c0392b; color: white; font-weight: bold;")
@@ -486,13 +502,18 @@ class AutomationPanel(QWidget):
             cooling_delay=cooling_delay,
             skip_step_0=(self.start_step_spin.value() > 1),
             start_index=self.start_step_spin.value(),
+            stitch_config=(
+                self.get_wide_spectrum_config()
+                if self.heating_tab.heating_wide_chk.isChecked()
+                else None
+            ),
         )
         worker.progress.connect(self._on_sequence_progress)
         worker.finished.connect(self._on_sequence_finished)
         worker.measurement_ready.connect(self.measurement_ready.emit)
         self._worker = worker
 
-        self.sequence_started.emit(steps, meas_p, max(0, self.start_step_spin.value()))
+        self.sequence_started.emit(steps, meas_p, max(0, self.start_step_spin.value()), data_dir)
 
         self.heating_run_btn.setText("STOP SEQUENCE")
         self.heating_run_btn.setStyleSheet("background-color: #c0392b; color: white; font-weight: bold;")
@@ -549,7 +570,7 @@ class AutomationPanel(QWidget):
         worker.measurement_ready.connect(self.measurement_ready.emit)
         self._worker = worker
 
-        self.sequence_started.emit(powers, powers[0], 1)
+        self.sequence_started.emit(powers, powers[0], 1, data_dir)
 
         self.power_run_btn.setText("STOP POWER SERIES")
         self.power_run_btn.setStyleSheet("background-color: #c0392b; color: white; font-weight: bold;")
@@ -619,7 +640,7 @@ class AutomationPanel(QWidget):
         self.heating_run_btn.setEnabled(False)
         self.power_run_btn.setEnabled(False)
 
-        self.sequence_started.emit(points, 0.0, 1)
+        self.sequence_started.emit(points, 0.0, 1, data_dir)
         worker.start()
 
     def _on_mapping_progress(self, idx: int, status: str, percent: int) -> None:
@@ -670,6 +691,7 @@ class AutomationPanel(QWidget):
             "power_series": self.power_tab.export_state(),
             "polarization": self.polarization_tab.export_state(),
             "mapping": self.mapping_tab.export_state(),
+            "wide_spectrum": self.stitching_tab.export_state(),
             "custom_sequence": self.custom_section.export_state(),
         }
 
@@ -690,6 +712,8 @@ class AutomationPanel(QWidget):
             self.polarization_tab.import_state(state["polarization"])
         if "mapping" in state:
             self.mapping_tab.import_state(state["mapping"])
+        if "wide_spectrum" in state:
+            self.stitching_tab.import_state(state["wide_spectrum"])
         if "custom_sequence" in state:
             self.custom_section.import_state(state["custom_sequence"])
         if "active_tab_index" in state:

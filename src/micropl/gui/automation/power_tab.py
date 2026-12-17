@@ -153,12 +153,17 @@ class PowerSeriesTab(QGroupBox):
 
         # Parameters & Run
         param_layout = QHBoxLayout()
-        param_layout.addWidget(QLabel("Stabilization Delay (s):"))
+        param_layout.addWidget(QLabel("Stabilization Delay:"))
         self.ps_stab_spin = QDoubleSpinBox()
         self.ps_stab_spin.setRange(0, 60)
         self.ps_stab_spin.setValue(1.0)
+        self.ps_stab_spin.setSuffix(" s")
         self.ps_stab_spin.setFixedWidth(80)
         param_layout.addWidget(self.ps_stab_spin)
+        param_layout.addSpacing(12)
+        self.ps_wide_chk = QCheckBox("Wide Spectrum")
+        self.ps_wide_chk.setToolTip("Acquire a stitched wide-range spectrum (from Wide Spectrum tab) at each power step")
+        param_layout.addWidget(self.ps_wide_chk)
         param_layout.addStretch()
 
         self.power_import_btn, self.power_export_btn = add_import_export_buttons(
@@ -202,6 +207,9 @@ class PowerSeriesTab(QGroupBox):
 
     def get_ps_stabilization_delay(self) -> float:
         return float(self.ps_stab_spin.value())
+
+    def is_wide_spectrum_enabled(self) -> bool:
+        return bool(self.ps_wide_chk.isChecked())
 
     def _on_ps_sweep_mode_changed(self, is_count_mode: bool) -> None:
         self.ps_steps_spin.setEnabled(is_count_mode)
@@ -335,6 +343,7 @@ class PowerSeriesTab(QGroupBox):
             "step_unit": self.ps_step_unit_combo.currentText(),
             "log_scale": bool(self.ps_log_check.isChecked()),
             "stabilization_delay": float(self.ps_stab_spin.value()),
+            "wide_spectrum": bool(self.ps_wide_chk.isChecked()),
             "steps": self.get_power_series_steps(),
         }
 
@@ -358,5 +367,7 @@ class PowerSeriesTab(QGroupBox):
             self.ps_log_check.setChecked(bool(state["log_scale"]))
         if "stabilization_delay" in state:
             self.ps_stab_spin.setValue(float(state["stabilization_delay"]))
+        if "wide_spectrum" in state:
+            self.ps_wide_chk.setChecked(bool(state["wide_spectrum"]))
         if "steps" in state:
             self._populate_power_rows([float(p) for p in state["steps"]])

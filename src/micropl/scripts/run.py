@@ -18,7 +18,7 @@ os.environ["PYTHONPATH"] = src_path + os.pathsep + os.environ.get("PYTHONPATH", 
 
 # 1. CRITICAL: Trigger the macOS Qt environment fix before ANYTHING else.
 # This may re-execute the script, and we want it to happen as cleanly as possible.
-from micropl.qt import QApplication
+from micropl.qt import QApplication, apply_light_theme
 
 if __name__ == '__main__':
     # Setup logging
@@ -39,7 +39,7 @@ if __name__ == '__main__':
     # 1. Initialize Qt and the Splash Screen immediately
     # We already imported QApplication at the top of the file
     app = QApplication(sys.argv)
-    app.setStyle('Fusion')  # Modern look
+    apply_light_theme(app)
     
     from micropl.gui.splash import MicroPLSplash
     
