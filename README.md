@@ -35,20 +35,21 @@ This system supports configurable optical bench presets (`IR micro PL - iDus Si`
 - **Automated Series & Custom Sequences**:
   - **Laser Heating**: Time-resolved heating cycles at calibrated laser powers with configurable cooldowns and periodic background refreshes.
   - **Power Series**: Sweeps excitation power over calibrated polarizer angles.
-  - **Polarization**: Sweeps HWP1/HWP2 (and polarizer) angles across linear or custom sweep lists.
+  - **Polarization**: Sweeps HWP1/HWP2 or polarizer angles (with shortest-path modulo-360° stage motion) using either a configured **Camera** or **Power Meter** (`pm100`) detector, with optional Wide Spectrum acquisition for camera sweeps.
+  - **Wide Spectrum (Step-and-Glue Stitching)**: Automatically steps the monochromator across wide spectral ranges (`nm`, `meV`, or `cm⁻¹` bounds) with configurable overlap, edge trimming, per-window shutter background subtraction, and merged/individual CSV export — standalone or enabled inside Laser Heating, Power Series, Polarization, Mapping, and Custom sequences.
   - **XY Mapping**: Automated 2D scans over **Rectangle**, **Circle**, or **Quarter Circle** geometries with interactive scan-grid preview.
-  - **Custom Sequence Editor**: Drag-and-drop sequence table with loop unrolling, stage moves, shutter control, power control, wait steps, and custom spectrum prefixes.
+  - **Custom Sequence Editor**: Drag-and-drop sequence table with loop unrolling, stage moves, shutter control, power control, wait steps, Wide Spectrum steps, and custom spectrum prefixes.
   - **Sequence & Calibration Import/Export**: Save and reload polarizer-power calibration tables and automation sequences as JSON (`~/.micropl/sequences/`).
 - **Experiment Profile Persistence (`File -> Load/Save Configuration`, `File -> Profiles`)**: Save and reload named experiment profiles (`~/.micropl/profiles/*.yaml` or custom `.yaml`/`.json` paths) capturing hardware settings, polarizer calibrations, sidebar states, live-view preferences, plot colormaps, and automation sequences. Matching already-connected hardware remains connected; conflicting connected devices trigger an explicit prompt.
 - **Wavelength Calibration & Conversion**: Grating-equation physical calibration model (`src/micropl/core/calibration.py`) supporting nm, eV/meV, and pixel coordinates per spectrometer geometry.
-- **Real-Time Acquisition & Measurement Monitor**: PyQtGraph live 2D/1D views, background subtraction, laser-spot marker tools, spectrum history, 2D heatmaps, and interactive XY spatial scatter maps.
-- **Structured Data Output**: CSV spectrum export with metadata headers (exposure, cooler temperature, grating, center wavelength, power, HWP/polarizer angles, stage coordinates, objective lens including `None` for macro-PL).
+- **Real-Time Acquisition & Measurement Monitor**: PyQtGraph live 2D/1D views, background subtraction, laser-spot marker tools, folder-organized **Sequence History** (`HistoryTree`), 2D heatmaps, interactive XY spatial scatter maps, and an interactive **Polar Plot** (with `1× (Polarizer)` / `2× (HWP)` angle scaling, calibrated polarization offset presets, multi-file color-coded overlay, zoom preservation, and power-meter CSV import/export).
+- **Structured Data Output**: CSV spectrum and polarization-power export with metadata headers (exposure, cooler temperature, grating, center wavelength, power, HWP/polarizer angles, stage coordinates, objective lens including `None` for macro-PL).
 
 ## Architecture Overview
 
 - **`src/micropl/hardware/`**: Strictly typed hardware drivers (`andor_camera.py`, `horiba_usb.py`, `horiba_serial.py`, `kdc101.py`, `pm100.py`), factory, and `HardwareManager`.
-- **`src/micropl/core/`**: Physics calibration (`calibration.py`), background-subtracted acquisition helpers (`measurement.py`), CSV/metadata saving (`data_manager.py`), worker threads (`hardware_service.py`), and profile persistence (`profile.py`).
-- **`src/micropl/gui/`**: PyQt6 interface including `MainWindow`, `LiveView`, `MeasurementPanel`, `SetupTab`, `EquipmentSidebar`, `plot.py`, and the modular `gui/automation/` package (`helpers.py`, `widgets.py`, `workers.py`, `calibration_section.py`, `heating_tab.py`, `power_tab.py`, `polarization_tab.py`, `mapping_tab.py`, `custom_sequence.py`, `panel.py`).
+- **`src/micropl/core/`**: Physics calibration (`calibration.py`), step-and-glue spectral stitching (`stitching.py`), background-subtracted acquisition helpers (`measurement.py`), CSV/metadata saving (`data_manager.py`), worker threads (`hardware_service.py`), and profile persistence (`profile.py`).
+- **`src/micropl/gui/`**: PyQt6 interface including `MainWindow`, `LiveView`, `MeasurementPanel`, `SetupTab`, `EquipmentSidebar`, `plot.py`, and the modular `gui/automation/` package (`helpers.py`, `widgets.py`, `workers.py`, `calibration_section.py`, `heating_tab.py`, `power_tab.py`, `polarization_tab.py`, `mapping_tab.py`, `stitching_tab.py`, `custom_sequence.py`, `panel.py`).
 - **`src/micropl/config/`**: Default setup YAML configuration (`default.yaml`).
 - **`src/micropl/qt.py`**: Unified PyQt6 binding layer with macOS bundled Qt plugin handling and offscreen/minimal test support.
 
